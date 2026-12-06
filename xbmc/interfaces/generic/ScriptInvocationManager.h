@@ -11,7 +11,6 @@
 #include "addons/IAddon.h"
 #include "threads/CriticalSection.h"
 
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -42,7 +41,6 @@ public:
   void SetPython(XBPython* python);
   bool HasPythonInvoker(const std::string& script) const;
   void SetInvokerFactoryForTesting(std::function<std::unique_ptr<IPythonInvoker>()> factory);
-  void SetOwnGilForTesting(bool enabled) { m_useOwnGil = enabled; }
 
   /*!
    * \brief Claims a thread that has run \p script and waits to run it again, so that no other run
@@ -246,7 +244,6 @@ private:
 
   XBPython* m_python{nullptr};
   bool m_accepting{true};
-  std::atomic<bool> m_useOwnGil{false};
   std::function<std::unique_ptr<IPythonInvoker>()> m_testInvokerFactory;
   std::map<int, RunningScript> m_scripts;
 

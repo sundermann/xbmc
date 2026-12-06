@@ -56,6 +56,9 @@ code itself, is to add a lib directory and place an __init__.py file and other
 third-party modules inside it. These modules may then normally be imported using
 from lib import some module.
 
+Python add-ons use an independent GIL by default. WASM and scripts run
+without an add-on keep using the shared GIL.
+
 If a native extension cannot be loaded with an independent Python GIL, add
 `<requires-shared-gil>true</requires-shared-gil>` to the add-on's metadata
 extension in `addon.xml`. If the native extension is supplied by a Python

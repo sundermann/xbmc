@@ -508,7 +508,7 @@ int CScriptInvocationManager::ExecuteAsync(const std::string& script,
   using KODI::PYTHON::InterpreterMode;
   InterpreterMode mode = InterpreterMode::SHARED_GIL;
 #if defined(HAS_PYTHON) && !defined(TARGET_WASM)
-  if (m_useOwnGil && addon)
+  if (addon)
   {
     std::set<std::string> visited;
     if (!RequiresSharedGil(addon, visited))
