@@ -24,6 +24,8 @@
 #include "utils/URIUtils.h"
 #include "utils/log.h"
 
+#include <memory>
+
 #define MAX_STRING_POST_SIZE 20000
 
 CHTTPPythonHandler::CHTTPPythonHandler()
@@ -126,7 +128,7 @@ MHD_RESULT CHTTPPythonHandler::HandleRequest()
 
   try
   {
-    HTTPPythonRequest* pythonRequest = new HTTPPythonRequest();
+    auto pythonRequest = std::make_shared<HTTPPythonRequest>();
     pythonRequest->connection = m_request.connection;
     pythonRequest->file = URIUtils::GetFileName(m_request.pathUrl);
     HTTPRequestHandlerUtils::GetRequestHeaderValues(m_request.connection, MHD_GET_ARGUMENT_KIND, pythonRequest->getValues);
@@ -151,10 +153,10 @@ MHD_RESULT CHTTPPythonHandler::HandleRequest()
       pythonRequest->port = port;
     }
 
-    auto languageInvokerPtr =
-        std::make_shared<CHTTPPythonWsgiInvoker>(&CServiceBroker::GetXBPython(), pythonRequest);
     int result = CScriptInvocationManager::GetInstance().ExecuteSync(
-        m_scriptPath, languageInvokerPtr, m_addon, args, 30000, false);
+        m_scriptPath,
+        std::make_unique<CHTTPPythonWsgiInvoker>(&CServiceBroker::GetXBPython(), pythonRequest),
+        m_addon, args, 30000, false);
 
     // check if the script couldn't be started
     if (result < 0)
@@ -177,43 +179,42 @@ MHD_RESULT CHTTPPythonHandler::HandleRequest()
       return MHD_YES;
     }
 
-    HTTPPythonRequest* pythonFinalizedRequest = languageInvokerPtr->GetRequest();
-    if (pythonFinalizedRequest == NULL)
+    if (!pythonRequest->responseReady)
     {
       m_response.type = HTTPError;
       m_response.status = MHD_HTTP_INTERNAL_SERVER_ERROR;
       return MHD_YES;
     }
 
-    m_response.type = pythonFinalizedRequest->responseType;
-    m_response.status = pythonFinalizedRequest->responseStatus;
+    m_response.type = pythonRequest->responseType;
+    m_response.status = pythonRequest->responseStatus;
     if (m_response.status < MHD_HTTP_BAD_REQUEST)
     {
       if (m_response.type == HTTPNone)
         m_response.type = HTTPMemoryDownloadNoFreeCopy;
-      m_response.headers = pythonFinalizedRequest->responseHeaders;
+      m_response.headers = pythonRequest->responseHeaders;
 
-      if (pythonFinalizedRequest->lastModifiedTime.IsValid())
-        m_lastModified = pythonFinalizedRequest->lastModifiedTime;
+      if (pythonRequest->lastModifiedTime.IsValid())
+        m_lastModified = pythonRequest->lastModifiedTime;
     }
     else
     {
       if (m_response.type == HTTPNone)
         m_response.type = HTTPError;
-      m_response.headers = pythonFinalizedRequest->responseHeadersError;
+      m_response.headers = pythonRequest->responseHeadersError;
     }
 
-    m_responseData = pythonFinalizedRequest->responseData;
-    if (pythonFinalizedRequest->responseLength > 0 && pythonFinalizedRequest->responseLength <= m_responseData.size())
-      m_response.totalLength = pythonFinalizedRequest->responseLength;
+    m_responseData = pythonRequest->responseData;
+    if (pythonRequest->responseLength > 0 && pythonRequest->responseLength <= m_responseData.size())
+      m_response.totalLength = pythonRequest->responseLength;
     else
       m_response.totalLength = m_responseData.size();
 
     CHttpResponseRange responseRange(m_responseData.c_str(), m_responseData.size());
     m_responseRanges.push_back(responseRange);
 
-    if (!pythonFinalizedRequest->responseContentType.empty())
-      m_response.contentType = pythonFinalizedRequest->responseContentType;
+    if (!pythonRequest->responseContentType.empty())
+      m_response.contentType = pythonRequest->responseContentType;
   }
   catch (...)
   {

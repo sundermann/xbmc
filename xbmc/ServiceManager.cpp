@@ -114,8 +114,7 @@ bool CServiceManager::InitStageOne()
 
 #ifdef HAS_PYTHON
   m_XBPython = std::make_unique<XBPython>();
-  CScriptInvocationManager::GetInstance().RegisterLanguageInvocationHandler(m_XBPython.get(),
-                                                                            ".py");
+  CScriptInvocationManager::GetInstance().SetPython(m_XBPython.get());
 #endif
 
   m_playlistPlayer = std::make_unique<PLAYLIST::CPlayListPlayer>();
@@ -328,7 +327,7 @@ void CServiceManager::DeinitStageOne()
   m_playlistPlayer.reset();
   m_slideShowDelegator.reset();
 #ifdef HAS_PYTHON
-  CScriptInvocationManager::GetInstance().UnregisterLanguageInvocationHandler(m_XBPython.get());
+  CScriptInvocationManager::GetInstance().Uninitialize();
   // a script left running can still call into it from its own thread
   if (m_XBPython->IsPythonLeftRunning())
     static_cast<void>(m_XBPython.release());

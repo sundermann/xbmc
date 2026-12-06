@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "interfaces/generic/ILanguageInvoker.h"
+#include "interfaces/generic/IPythonInvoker.h"
 #include "interfaces/legacy/Addon.h"
 #include "interfaces/python/LanguageHook.h"
 #include "threads/CriticalSection.h"
@@ -21,19 +21,21 @@
 
 typedef struct _object PyObject;
 
-class CPythonInvoker : public ILanguageInvoker
+class XBPython;
+
+class CPythonInvoker : public IPythonInvoker
 {
 public:
-  explicit CPythonInvoker(ILanguageInvocationHandler* invocationHandler);
+  explicit CPythonInvoker(XBPython* python);
   ~CPythonInvoker() override;
 
   bool Execute(const std::string& script,
                const std::vector<std::string>& arguments = std::vector<std::string>()) override;
 
-  bool IsStopping() const override { return m_stop || ILanguageInvoker::IsStopping(); }
+  bool IsStopping() const override { return m_stop || IPythonInvoker::IsStopping(); }
 
 protected:
-  // implementation of ILanguageInvoker
+  // implementation of IPythonInvoker
   bool execute(const std::string& script, const std::vector<std::string>& arguments) override;
   virtual void executeScript(FILE* fp, const std::string& script, PyObject* moduleDict);
   bool stop(bool abort) override;
@@ -61,6 +63,7 @@ private:
   bool execute(const std::string& script, std::vector<std::wstring>& arguments);
   FILE* PyFile_AsFileWithMode(PyObject* py_file, const char* mode);
 
+  XBPython* const m_python;
   PyThreadState* m_threadState;
   PyThreadState* m_mainThreadState{nullptr};
   bool m_stop = false;

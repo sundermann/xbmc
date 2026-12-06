@@ -11,6 +11,7 @@
 #include "interfaces/python/PythonInvoker.h"
 #include "network/httprequesthandler/python/HTTPPythonRequest.h"
 
+#include <memory>
 #include <string>
 
 class CHTTPPythonInvoker : public CPythonInvoker
@@ -18,15 +19,13 @@ class CHTTPPythonInvoker : public CPythonInvoker
 public:
   ~CHTTPPythonInvoker() override;
 
-  virtual HTTPPythonRequest* GetRequest() = 0;
-
 protected:
-  CHTTPPythonInvoker(ILanguageInvocationHandler* invocationHandler, HTTPPythonRequest* request);
+  CHTTPPythonInvoker(XBPython* python, std::shared_ptr<HTTPPythonRequest> request);
 
   // overrides of CPythonInvoker
   void onAbort() override;
   void onError(const std::string& exceptionType = "", const std::string& exceptionValue = "", const std::string& exceptionTraceback = "") override;
 
-  HTTPPythonRequest* m_request;
+  std::shared_ptr<HTTPPythonRequest> m_request;
   bool m_internalError = false;
 };

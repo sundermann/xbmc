@@ -10,7 +10,6 @@
 
 #include "cores/IPlayerCallback.h"
 #include "interfaces/IAnnouncer.h"
-#include "interfaces/generic/ILanguageInvocationHandler.h"
 #include "threads/CriticalSection.h"
 #include "threads/Event.h"
 #include "threads/Thread.h"
@@ -55,9 +54,7 @@ typedef LockableType<std::vector<XBMCAddon::xbmc::Monitor*>> MonitorCallbackList
 typedef LockableType<std::vector<PyElem>> PyList;
 typedef std::vector<LibraryLoader*> PythonExtensionLibraries;
 
-class XBPython : public IPlayerCallback,
-                 public ANNOUNCEMENT::IAnnouncer,
-                 public ILanguageInvocationHandler
+class XBPython : public IPlayerCallback, public ANNOUNCEMENT::IAnnouncer
 {
 public:
   XBPython();
@@ -96,15 +93,14 @@ public:
                       const std::string& method,
                       const std::string& data);
 
-  void Process() override;
-  void PulseGlobalEvent() override;
-  void Uninitialize() override;
-  bool OnScriptInitialized(ILanguageInvoker* invoker) override;
-  void OnScriptStarted(ILanguageInvoker* invoker) override;
-  void NotifyScriptAborting(ILanguageInvoker* invoker) override;
-  void OnExecutionEnded(ILanguageInvoker* invoker) override;
-  void OnScriptFinalized(ILanguageInvoker* invoker) override;
-  std::shared_ptr<ILanguageInvoker> CreateInvoker() override;
+  void Process();
+  void PulseGlobalEvent();
+  void Uninitialize();
+  bool OnScriptInitialized(CPythonInvoker* invoker);
+  void OnScriptStarted(CPythonInvoker* invoker);
+  void NotifyScriptAborting(CPythonInvoker* invoker);
+  void OnExecutionEnded(CPythonInvoker* invoker);
+  void OnScriptFinalized(CPythonInvoker* invoker);
 
   PyThreadState* GetMainThreadState() const { return m_mainThreadState; }
 
@@ -127,7 +123,7 @@ private:
   CCriticalSection m_critSection;
   PyThreadState* m_mainThreadState{nullptr};
   bool m_bindingModulesLoaded{true};
-  std::set<const ILanguageInvoker*> m_scriptsStarted; // between OnScriptInitialized/Finalized
+  std::set<const CPythonInvoker*> m_scriptsStarted; // between OnScriptInitialized/Finalized
   bool m_skipFinalize{false}; // Python left running at exit
   bool m_scriptsClosed{false}; // no script starts once Uninitialize() counts them
   std::atomic<bool> m_gilLost{false}; // a GIL wait timed out, no more Python runs

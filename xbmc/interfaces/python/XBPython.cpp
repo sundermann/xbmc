@@ -695,7 +695,7 @@ void XBPython::Process()
   tmpvec.clear();
 }
 
-bool XBPython::OnScriptInitialized(ILanguageInvoker* invoker)
+bool XBPython::OnScriptInitialized(CPythonInvoker* invoker)
 {
   if (invoker == NULL)
     return false;
@@ -713,7 +713,7 @@ bool XBPython::OnScriptInitialized(ILanguageInvoker* invoker)
   return true;
 }
 
-void XBPython::OnScriptStarted(ILanguageInvoker* invoker)
+void XBPython::OnScriptStarted(CPythonInvoker* invoker)
 {
   if (invoker == NULL)
     return;
@@ -721,12 +721,12 @@ void XBPython::OnScriptStarted(ILanguageInvoker* invoker)
   PyElem inf;
   inf.id = invoker->GetId();
   inf.bDone = false;
-  inf.pyThread = static_cast<CPythonInvoker*>(invoker);
+  inf.pyThread = invoker;
   std::unique_lock lock(m_vecPyList);
   m_vecPyList.push_back(inf);
 }
 
-void XBPython::NotifyScriptAborting(ILanguageInvoker* invoker)
+void XBPython::NotifyScriptAborting(CPythonInvoker* invoker)
 {
   XBMC_TRACE;
 
@@ -753,7 +753,7 @@ void XBPython::NotifyScriptAborting(ILanguageInvoker* invoker)
   }
 }
 
-void XBPython::OnExecutionEnded(ILanguageInvoker* invoker)
+void XBPython::OnExecutionEnded(CPythonInvoker* invoker)
 {
   {
     std::unique_lock lock(m_vecMonitorCallbackList);
@@ -776,16 +776,11 @@ void XBPython::OnExecutionEnded(ILanguageInvoker* invoker)
   }
 }
 
-void XBPython::OnScriptFinalized(ILanguageInvoker* invoker)
+void XBPython::OnScriptFinalized(CPythonInvoker* invoker)
 {
   XBMC_TRACE;
   std::unique_lock lock(m_critSection);
   m_scriptsStarted.erase(invoker);
-}
-
-std::shared_ptr<ILanguageInvoker> XBPython::CreateInvoker()
-{
-  return std::make_shared<CAddonPythonInvoker>(this);
 }
 
 void XBPython::PulseGlobalEvent()
