@@ -42,71 +42,85 @@ InfoTagGame::~InfoTagGame()
 
 String InfoTagGame::getTitle()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetTitle();
 }
 
 String InfoTagGame::getPlatform()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetPlatform();
 }
 
 std::vector<String> InfoTagGame::getGenres()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetGenres();
 }
 
 String InfoTagGame::getPublisher()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetPublisher();
 }
 
 String InfoTagGame::getDeveloper()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetDeveloper();
 }
 
 String InfoTagGame::getOverview()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetOverview();
 }
 
 unsigned int InfoTagGame::getYear()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetYear();
 }
 
 String InfoTagGame::getGameClient()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetGameClient();
 }
 
 String InfoTagGame::getOriginalTitle()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetOriginalTitle();
 }
 
 float InfoTagGame::getRating()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetRating();
 }
 
 unsigned int InfoTagGame::getPlayers()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetPlayers();
 }
 
 String InfoTagGame::getAgeRating()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetAgeRating();
 }
 
 String InfoTagGame::getTrailer()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetTrailer();
 }
 
 std::vector<String> InfoTagGame::getTags()
 {
+  XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
   return infoTag->GetTags();
 }
 

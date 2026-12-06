@@ -23,25 +23,30 @@ namespace XBMCAddonUtils
   GuiLock::GuiLock(XBMCAddon::InterpreterContext* languageHook, bool offScreen)
     : m_languageHook(languageHook), m_offScreen(offScreen)
   {
+    // Offscreen items rely on the interpreter's GIL to serialize access.
+    if (m_offScreen)
+      return;
+
     if (!m_languageHook)
       m_languageHook = XBMCAddon::InterpreterContext::GetCurrent();
     if (m_languageHook)
       m_languageHook->DelayedCallOpen();
 
-    if (!m_offScreen)
-      g_application.LockFrameMoveGuard();
+    g_application.LockFrameMoveGuard();
   }
 
   GuiLock::~GuiLock()
   {
-    if (!m_offScreen)
-      g_application.UnlockFrameMoveGuard();
+    if (m_offScreen)
+      return;
+
+    g_application.UnlockFrameMoveGuard();
 
     if (m_languageHook)
       m_languageHook->DelayedCallClose();
   }
 
-  static char defaultImage[1024];
+  static thread_local char defaultImage[1024];
 
   const char *getDefaultImage(const char* cControlType, const char* cTextureType)
   {

@@ -71,6 +71,7 @@ CServiceManager::~CServiceManager()
 
 bool CServiceManager::InitForTesting()
 {
+  m_playlistPlayer = std::make_unique<PLAYLIST::CPlayListPlayer>();
   m_network = CNetworkBase::GetNetwork();
 
   m_databaseManager = std::make_unique<CDatabaseManager>();
@@ -104,6 +105,7 @@ void CServiceManager::DeinitTesting()
   m_addonMgr.reset();
   m_databaseManager.reset();
   m_network.reset();
+  m_playlistPlayer.reset();
 }
 
 bool CServiceManager::InitStageOne()
