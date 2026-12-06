@@ -24,6 +24,7 @@
 #include "interfaces/python/AddonPythonInvoker.h"
 #include "interfaces/python/PythonInvoker.h"
 #include "interfaces/python/bindings/Interpreter.h"
+#include "platform/Environment.h"
 #include "settings/AdvancedSettings.h"
 #include "settings/SettingsComponent.h"
 #include "utils/JSONVariantWriter.h"
@@ -37,6 +38,16 @@
 #include <algorithm>
 #include <chrono>
 #include <variant>
+
+bool XBPython::SupportsOwnGil()
+{
+  // CPython 3.13 retains interned strings after destroying an own-GIL interpreter.
+#if defined(TARGET_WASM) || PY_VERSION_HEX < 0x030e0000
+  return false;
+#else
+  return true;
+#endif
+}
 
 XBPython::XBPython()
 {
@@ -69,6 +80,23 @@ XBPython::XBPython()
     setenv("PYTHONPATH", pythonRootPath.c_str(), 1);
     CLog::Log(LOGDEBUG, "PYTHONHOME -> {}", pythonRootPath);
     CLog::Log(LOGDEBUG, "PYTHONPATH -> {}", pythonRootPath);
+  }
+#endif
+
+#ifdef WITH_PYMALLOC
+  // A single outstanding allocation keeps all of an own-GIL interpreter's pymalloc arenas alive.
+  if (SupportsOwnGil() && CEnvironment::getenv("PYTHONMALLOC").empty())
+  {
+    PyPreConfig config;
+    PyPreConfig_InitPythonConfig(&config);
+#ifdef WITH_MIMALLOC
+    config.allocator = PYMEM_ALLOCATOR_MIMALLOC;
+#else
+    config.allocator = PYMEM_ALLOCATOR_MALLOC;
+#endif
+    const PyStatus status = Py_PreInitialize(&config);
+    if (PyStatus_Exception(status))
+      Py_ExitStatusException(status);
   }
 #endif
 

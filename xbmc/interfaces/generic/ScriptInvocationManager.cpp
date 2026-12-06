@@ -71,7 +71,7 @@ bool DependsOn(const ADDON::IAddon& addon, const std::string& addonId, std::set<
                              });
 }
 
-#if defined(HAS_PYTHON) && !defined(TARGET_WASM)
+#ifdef HAS_PYTHON
 bool RequiresSharedGil(const ADDON::AddonPtr& addon, std::set<std::string>& visited)
 {
   if (!visited.insert(addon->ID()).second)
@@ -517,8 +517,8 @@ int CScriptInvocationManager::ExecuteAsync(const std::string& script,
 
   using KODI::PYTHON::InterpreterMode;
   InterpreterMode mode = InterpreterMode::SHARED_GIL;
-#if defined(HAS_PYTHON) && !defined(TARGET_WASM)
-  if (m_useOwnGil && addon)
+#ifdef HAS_PYTHON
+  if (addon && XBPython::SupportsOwnGil())
   {
     std::set<std::string> visited;
     if (!RequiresSharedGil(addon, visited))
