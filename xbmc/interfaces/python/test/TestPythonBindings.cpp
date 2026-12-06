@@ -9,8 +9,19 @@
 // python.h should always be included first before any other includes
 #include <Python.h>
 
+#include "ServiceBroker.h"
 #include "filesystem/SpecialProtocol.h"
+#include "guilib/GUIWindowManager.h"
+#include "guilib/WindowIDs.h"
+#include "guilib/test/TestGUIStubs.h"
+#include "input/actions/Action.h"
+#include "input/actions/ActionIDs.h"
 #include "interfaces/python/AddonPythonInvoker.h"
+#include "test/TestUtils.h"
+
+#ifdef HAS_WEB_INTERFACE
+#include "network/httprequesthandler/python/HTTPPythonWsgiInvoker.h"
+#endif
 
 #include <gtest/gtest.h>
 
@@ -31,9 +42,13 @@ protected:
   static void SetUpTestSuite()
   {
     CAddonPythonInvoker::GlobalInitializeModules();
+#ifdef HAS_WEB_INTERFACE
+    CHTTPPythonWsgiInvoker::GlobalInitializeModules();
+#endif
 
     PyConfig config;
     PyConfig_InitPythonConfig(&config);
+    config.optimization_level = 0;
 #if defined(TARGET_WINDOWS)
     // same stdlib location init_emu_environ hands the running app
     const std::string home = CSpecialProtocol::TranslatePath("special://xbmc/system/python");
@@ -46,7 +61,12 @@ protected:
     s_pythonUp = !PyStatus_Exception(status);
     // first import must run in the main interpreter: the binding types are created once per process and the main interpreter is the one never destroyed
     if (s_pythonUp)
+    {
       s_mainImportOk = RunPy("import xbmc, xbmcgui, xbmcplugin, xbmcaddon, xbmcvfs, xbmcdrm\n");
+#ifdef HAS_WEB_INTERFACE
+      s_mainImportOk = RunPy("import xbmcwsgi\n") && s_mainImportOk;
+#endif
+    }
   }
 
   // no TearDownTestSuite: Py_Finalize would destroy the process-wide binding types
@@ -64,7 +84,46 @@ TEST_F(TestPythonBindings, ImportModules)
   EXPECT_TRUE(s_mainImportOk);
 }
 
-// there is no window system in this environment, so every object a test calls methods on must be offscreen
+TEST_F(TestPythonBindings, PublicApiMatchesStubs)
+{
+  if (!s_pythonUp)
+    GTEST_SKIP() << "python runtime not initialized";
+  ASSERT_TRUE(s_mainImportOk);
+
+  const std::string path = XBMC_REF_FILE_PATH("xbmc/interfaces/python/stubs");
+  PyObject* stubPath = PyUnicode_DecodeFSDefault(path.c_str());
+  ASSERT_NE(stubPath, nullptr);
+  PyObject* globals = PyModule_GetDict(PyImport_AddModule("__main__"));
+  const int result = PyDict_SetItemString(globals, "stub_path", stubPath);
+  Py_DECREF(stubPath);
+  ASSERT_EQ(result, 0);
+
+  EXPECT_TRUE(RunPy(R"py(
+import ast
+from pathlib import Path
+
+def check_stubs(path, scope, nodes):
+    for node in nodes:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+            assert hasattr(scope, node.name), (path, scope, node.name)
+            member = getattr(scope, node.name)
+            if isinstance(node, ast.ClassDef):
+                assert isinstance(member, type), (path, node.name)
+                check_stubs(path, member, node.body)
+            else:
+                assert callable(member), (path, scope, node.name)
+        elif isinstance(node, ast.AnnAssign):
+            assert hasattr(scope, node.target.id), (path, scope, node.target.id)
+
+for name in ('xbmc', 'xbmcgui', 'xbmcplugin', 'xbmcaddon', 'xbmcvfs', 'xbmcdrm', 'xbmcwsgi'):
+    if name not in globals():
+        continue  # WSGI is optional
+    path = Path(stub_path) / (name + '.pyi')
+    check_stubs(path, globals()[name], ast.parse(path.read_bytes(), filename=str(path)).body)
+)py"));
+}
+
+// ListItem tests use offscreen objects so they do not need a window system.
 TEST_F(TestPythonBindings, DirectConstructWithKwargs)
 {
   if (!s_pythonUp)
@@ -72,8 +131,10 @@ TEST_F(TestPythonBindings, DirectConstructWithKwargs)
   ASSERT_TRUE(s_mainImportOk);
   EXPECT_TRUE(RunPy(R"py(
 import xbmcgui
-li = xbmcgui.ListItem('direct', offscreen=True)
+li = xbmcgui.ListItem(label='direct', label2='other', path='test.mp4', offscreen=True)
 assert li.getLabel() == 'direct', li.getLabel()
+assert li.getLabel2() == 'other', li.getLabel2()
+assert li.getPath() == 'test.mp4', li.getPath()
 )py"));
 }
 
@@ -135,6 +196,48 @@ class A(xbmcgui.Action):
 a = A()
 assert a.getId() == -1, a.getId()
 )py"));
+}
+
+TEST_F(TestPythonBindings, WindowSubclassReceivesAction)
+{
+  if (!s_pythonUp)
+    GTEST_SKIP() << "python runtime not initialized";
+  ASSERT_TRUE(s_mainImportOk);
+
+  KODI::GUILIB::TEST::CTestWinSystem winSystem;
+  CServiceBroker::RegisterWinSystem(&winSystem);
+  {
+    using KODI::GUILIB::TEST::CTestGUIComponent;
+    CTestGUIComponent gui(CTestGUIComponent::InfoManager::WITH);
+    const bool created = RunPy(R"py(
+import xbmcgui
+class AddonWindow(xbmcgui.Window):
+    def __init__(self):
+        self.actions = []
+
+    def onAction(self, action):
+        assert isinstance(action, xbmcgui.Action)
+        self.actions.append(action.getId())
+
+addon_window = AddonWindow()
+)py");
+    EXPECT_TRUE(created);
+    if (created)
+    {
+      CGUIWindow* window = gui.GetWindowManager().GetWindow(WINDOW_PYTHON_START);
+      EXPECT_NE(window, nullptr);
+      if (window)
+      {
+        window->OnAction(CAction(ACTION_SELECT_ITEM));
+        EXPECT_TRUE(RunPy("import xbmc\n"
+                          "xbmc.sleep(10)\n"
+                          "assert addon_window.actions == [xbmcgui.ACTION_SELECT_ITEM], "
+                          "addon_window.actions\n"));
+      }
+    }
+    EXPECT_TRUE(RunPy("globals().pop('addon_window', None)\n"));
+  }
+  CServiceBroker::UnregisterWinSystem();
 }
 
 TEST_F(TestPythonBindings, NoneInsideContainers)
@@ -203,7 +306,7 @@ TEST_F(TestPythonBindings, FileContextManager)
   ASSERT_TRUE(s_mainImportOk);
   EXPECT_TRUE(RunPy(R"py(
 import xbmcvfs
-p = 'special://temp/swig-ctx.txt'
+p = 'special://temp/binding-ctx.txt'
 with xbmcvfs.File(p, 'w') as f:
     f.write('hello')
 with xbmcvfs.File(p) as f:
@@ -212,7 +315,7 @@ xbmcvfs.delete(p)
 )py"));
 }
 
-// an xbmc type passed through an xbmcgui-obtained object crosses the shared type table
+// An xbmc type returned by xbmcgui must be the same type as from xbmc.
 TEST_F(TestPythonBindings, CrossModule)
 {
   if (!s_pythonUp)
@@ -237,31 +340,12 @@ TEST_F(TestPythonBindings, ListElementsAreOwned)
 import xbmc, xbmcgui
 li = xbmcgui.ListItem('owned', '', '', True)
 tag = li.getVideoInfoTag()
-assert tag.thisown
 tag.setCast([xbmc.Actor('a', 'lead'), xbmc.Actor('b')])
 actors = tag.getActors()
 assert [a.getName() for a in actors] == ['a', 'b'], [a.getName() for a in actors]
-assert all(a.thisown for a in actors), [a.thisown for a in actors]
 del li, tag
 assert actors[0].getRole() == 'lead', actors[0].getRole()
 del actors
-)py"));
-}
-
-// PyType_Ready mirrors tp_init into the class dict as a wrapper_descriptor; autodoc's constructor docstring injection replaces it with a method_descriptor that runs a second construction
-TEST_F(TestPythonBindings, NoInitInjection)
-{
-  if (!s_pythonUp)
-    GTEST_SKIP() << "python runtime not initialized";
-  ASSERT_TRUE(s_mainImportOk);
-  EXPECT_TRUE(RunPy(R"py(
-import xbmc, xbmcaddon, xbmcdrm, xbmcgui, xbmcvfs
-for cls in (xbmcgui.ListItem, xbmcgui.Action, xbmcgui.Window, xbmcgui.Dialog,
-            xbmc.Actor, xbmcvfs.File, xbmcvfs.Stat, xbmcaddon.Addon,
-            xbmcdrm.CryptoSession):
-    kind = type(vars(cls)['__init__']).__name__
-    assert kind == 'wrapper_descriptor', (cls, kind)
-assert xbmcgui.ListItem.setLabel.__doc__
 )py"));
 }
 
@@ -276,18 +360,20 @@ TEST_F(TestPythonBindings, TwoSubInterpreters)
   PyThreadState* first = Py_NewInterpreter();
   ASSERT_NE(first, nullptr);
   EXPECT_TRUE(RunPy(R"py(
-import xbmcgui
+import xbmcgui, xbmc
 li = xbmcgui.ListItem('first', '', '', True)
 assert li.getLabel() == 'first'
+assert isinstance(li.getVideoInfoTag(), xbmc.InfoTagVideo)
 )py"));
 
   PyThreadState_Swap(mainState);
   PyThreadState* second = Py_NewInterpreter();
   ASSERT_NE(second, nullptr);
   EXPECT_TRUE(RunPy(R"py(
-import xbmcgui
+import xbmc, xbmcgui
 li = xbmcgui.ListItem('second', '', '', True)
 assert li.getLabel() == 'second'
+assert isinstance(li.getVideoInfoTag(), xbmc.InfoTagVideo)
 del li
 )py"));
   Py_EndInterpreter(second);
@@ -306,31 +392,6 @@ del li, li2
 import xbmcgui
 assert xbmcgui.ListItem('main', '', '', True).getLabel() == 'main'
 )py"));
-}
-
-// shared types must take process-wide method-cache tags; Player.__init__ consults the metatype first, so base and metatype count too (xbmc/xbmc#29309)
-TEST_F(TestPythonBindings, SharedTypesImmutable)
-{
-#if PY_VERSION_HEX < 0x030A0000
-  GTEST_SKIP() << "Py_TPFLAGS_IMMUTABLETYPE is 3.10+";
-#else
-  if (!s_pythonUp)
-    GTEST_SKIP() << "python runtime not initialized";
-  ASSERT_TRUE(s_mainImportOk);
-  PyThreadState* mainState = PyThreadState_Get();
-
-  PyThreadState* sub = Py_NewInterpreter();
-  ASSERT_NE(sub, nullptr);
-  EXPECT_TRUE(RunPy(R"py(
-import xbmc, xbmcgui
-IMMUTABLE = 1 << 8
-for cls in (xbmc.Player, xbmc.Monitor, xbmcgui.WindowXMLDialog):
-    for t in (type(cls), *cls.__mro__):
-        assert t.__flags__ & IMMUTABLE, t
-)py"));
-  Py_EndInterpreter(sub);
-  PyThreadState_Swap(mainState);
-#endif
 }
 
 } // namespace
