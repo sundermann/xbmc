@@ -52,10 +52,8 @@ namespace XBMCAddon
       bool owned;
 
     public:
-#ifndef SWIG
       explicit InfoTagMusic(const MUSIC_INFO::CMusicInfoTag* tag);
       explicit InfoTagMusic(MUSIC_INFO::CMusicInfoTag* tag, bool offscreen = false);
-#endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
       ///
@@ -1029,7 +1027,6 @@ namespace XBMCAddon
       void setSongVideoURL(const String& songVideoURL);
 #endif
 
-#ifndef SWIG
       static void setDbIdRaw(MUSIC_INFO::CMusicInfoTag* infoTag, int dbId, const String& type);
       static void setURLRaw(MUSIC_INFO::CMusicInfoTag* infoTag, const String& url);
       static void setMediaTypeRaw(MUSIC_INFO::CMusicInfoTag* infoTag, const String& mediaType);
@@ -1063,7 +1060,6 @@ namespace XBMCAddon
       static void setCommentRaw(MUSIC_INFO::CMusicInfoTag* infoTag, const String& comment);
       static void setSongVideoURLRaw(MUSIC_INFO::CMusicInfoTag* infoTag,
                                      const String& songVideoURL);
-#endif
     };
     //@}
   }

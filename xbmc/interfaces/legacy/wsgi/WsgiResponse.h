@@ -60,7 +60,6 @@ namespace XBMCAddon
       WsgiResponseBody* operator()(const String& status, const std::vector<WsgiHttpHeader>& response_headers, void* exc_info = NULL);
 #endif
 
-#ifndef SWIG
       void Append(const std::string& data);
 
       bool Finalize(HTTPPythonRequest* request) const;
@@ -71,7 +70,6 @@ namespace XBMCAddon
       std::multimap<std::string, std::string> m_responseHeaders;
 
       WsgiResponseBody m_body;
-#endif
     };
   }
 }

@@ -10,15 +10,13 @@
 #include "ContextItemAddonInvoker.h"
 
 #include "interfaces/legacy/ListItem.h"
+#include "interfaces/python/bindings/BindingObjects.h"
 #include "utils/log.h"
 
 #include <memory>
 
 #include <Python.h>
 #include <osdefs.h>
-
-// Host-side wrap helper compiled into the xbmcgui module
-extern "C" PyObject* KodiSwig_wrapListItem(XBMCAddon::xbmcgui::ListItem* obj, int owned);
 
 CContextItemAddonInvoker::CContextItemAddonInvoker(XBPython* python, const CFileItemPtr& item)
   : CAddonPythonInvoker(python),
@@ -34,10 +32,8 @@ void CContextItemAddonInvoker::onPythonModuleInitialization(void* moduleDict)
   if (m_item)
   {
     XBMCAddon::xbmcgui::ListItem* arg = new XBMCAddon::xbmcgui::ListItem(m_item);
-    // the python wrapper holds the only reference and Releases on dealloc
-    arg->Acquire();
-    PyObject* pyItem = KodiSwig_wrapListItem(arg, 1);
-    if (pyItem == Py_None || PySys_SetObject("listitem", pyItem) == -1)
+    const PyObjectPtr pyItem(KODI::PYTHON::WrapListItem(arg));
+    if (!pyItem || PySys_SetObject("listitem", pyItem.get()) == -1)
     {
       CLog::Log(LOGERROR, "CPythonInvoker({}, {}): Failed to set sys parameter", GetId(),
                 m_sourceFile);

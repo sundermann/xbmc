@@ -51,7 +51,7 @@ namespace XBMCAddon
       DelayedCallGuard dcg;
       CCriticalSection& lock;
     public:
-      inline SingleLockWithDelayGuard(CCriticalSection& ccrit, LanguageHook* lh) : dcg(lh), lock(ccrit) { lock.lock(); }
+      inline SingleLockWithDelayGuard(CCriticalSection& ccrit, InterpreterContext* lh) : dcg(lh), lock(ccrit) { lock.lock(); }
       inline ~SingleLockWithDelayGuard() { lock.unlock(); }
     };
 

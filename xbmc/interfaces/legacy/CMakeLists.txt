@@ -14,7 +14,6 @@ set(SOURCES AddonCallback.cpp
             InfoTagRadioRDS.cpp
             InfoTagVideo.cpp
             Keyboard.cpp
-            LanguageHook.cpp
             ListItem.cpp
             ModuleXbmc.cpp
             ModuleXbmcgui.cpp
@@ -51,7 +50,6 @@ set(HEADERS Addon.h
             InfoTagRadioRDS.h
             InfoTagVideo.h
             Keyboard.h
-            LanguageHook.h
             List.h
             ListItem.h
             ModuleXbmc.h
@@ -64,7 +62,7 @@ set(HEADERS Addon.h
             RenderCapture.h
             Settings.h
             Stat.h
-            swighelper.h
+
             Tuple.h
             Window.h
             WindowDialog.h

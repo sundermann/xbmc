@@ -53,10 +53,8 @@ class Settings : public AddonClass
 {
 public:
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
-#ifndef SWIG
   std::shared_ptr<CSettingsBase> settings;
   Settings(std::shared_ptr<CSettingsBase> settings);
-#endif
   virtual ~Settings() = default;
 #endif
 

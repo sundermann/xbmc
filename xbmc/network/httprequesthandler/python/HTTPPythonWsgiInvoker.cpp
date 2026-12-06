@@ -16,6 +16,7 @@
 #include "interfaces/legacy/wsgi/WsgiErrorStream.h"
 #include "interfaces/legacy/wsgi/WsgiInputStream.h"
 #include "interfaces/legacy/wsgi/WsgiResponse.h"
+#include "interfaces/python/bindings/BindingObjects.h"
 #include "network/httprequesthandler/HTTPRequestHandlerUtils.h"
 #include "utils/StringUtils.h"
 #include "utils/URIUtils.h"
@@ -73,14 +74,6 @@ extern "C"
   PyObject* PyInit_xbmc(void);
   PyObject* PyInit_xbmcaddon(void);
   PyObject* PyInit_xbmcwsgi(void);
-}
-
-// Host-side wrap helpers compiled into the xbmcwsgi module
-extern "C"
-{
-  PyObject* KodiSwig_wrapWsgiResponse(XBMCAddon::xbmcwsgi::WsgiResponse* obj, int owned);
-  PyObject* KodiSwig_wrapWsgiInputStream(XBMCAddon::xbmcwsgi::WsgiInputStream* obj, int owned);
-  PyObject* KodiSwig_wrapWsgiErrorStream(XBMCAddon::xbmcwsgi::WsgiErrorStream* obj, int owned);
 }
 
 namespace
@@ -234,7 +227,7 @@ void CHTTPPythonWsgiInvoker::executeScript(FILE* fp, const std::string& script, 
   try
   {
     // prepare the start_response callable; the invoker owns m_wsgiResponse
-    pyStart_response = KodiSwig_wrapWsgiResponse(m_wsgiResponse, 0);
+    pyStart_response = KODI::PYTHON::WrapWsgiResponse(m_wsgiResponse);
 
     // create the (CGI) environment dictionary
     cgiEnvironment = createCgiEnvironment(m_request.get(), m_addon);
@@ -456,9 +449,7 @@ void CHTTPPythonWsgiInvoker::addWsgiEnvironment(HTTPPythonRequest* request, void
     if (request != NULL)
       wsgiInputStream->SetRequest(request);
 
-    // the python wrapper holds the only reference and Releases on dealloc
-    wsgiInputStream->Acquire();
-    PyObject* pyWsgiInputStream = KodiSwig_wrapWsgiInputStream(wsgiInputStream, 1);
+    PyObject* pyWsgiInputStream = KODI::PYTHON::WrapWsgiInputStream(wsgiInputStream);
     PyDict_SetItemString(pyEnviron, "wsgi.input", pyWsgiInputStream);
     Py_DECREF(pyWsgiInputStream);
   }
@@ -468,9 +459,7 @@ void CHTTPPythonWsgiInvoker::addWsgiEnvironment(HTTPPythonRequest* request, void
     if (request != NULL)
       wsgiErrorStream->SetRequest(request);
 
-    // the python wrapper holds the only reference and Releases on dealloc
-    wsgiErrorStream->Acquire();
-    PyObject* pyWsgiErrorStream = KodiSwig_wrapWsgiErrorStream(wsgiErrorStream, 1);
+    PyObject* pyWsgiErrorStream = KODI::PYTHON::WrapWsgiErrorStream(wsgiErrorStream);
     PyDict_SetItemString(pyEnviron, "wsgi.errors", pyWsgiErrorStream);
     Py_DECREF(pyWsgiErrorStream);
   }

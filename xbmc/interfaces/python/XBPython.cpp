@@ -111,9 +111,7 @@ XBPython::XBPython()
 
   Py_Initialize();
 
-  // a module adopts types shared with the others only on its first init, so
-  // init them together here rather than in whichever sub-interpreter a script
-  // first imports them from
+  // Report binding initialization errors before starting add-ons.
   for (const auto& module : {"xbmc", "xbmcaddon", "xbmcdrm", "xbmcgui", "xbmcplugin", "xbmcvfs"
 #ifdef HAS_WEB_INTERFACE
                              ,

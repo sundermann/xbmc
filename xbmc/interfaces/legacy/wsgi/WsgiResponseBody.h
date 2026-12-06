@@ -42,7 +42,7 @@ namespace XBMCAddon
       void operator()(const String& data);
 #endif
 
-#if !defined SWIG && !defined DOXYGEN_SHOULD_SKIP_THIS
+#ifndef DOXYGEN_SHOULD_SKIP_THIS
       String m_data;
 #endif
     };

@@ -10,7 +10,7 @@
 
 #include "Window.h"
 #include "WindowDialogMixin.h"
-#include "swighelper.h"
+
 #include "windows/GUIMediaWindow.h"
 
 #include <limits.h>
@@ -92,7 +92,6 @@ namespace XBMCAddon
       std::string sFallBackPath;
 
     protected:
-#ifndef SWIG
       /**
        * This helper retrieves the next available id. It is doesn't
        *  assume that the global lock is already being held.
@@ -100,7 +99,6 @@ namespace XBMCAddon
       static int lockingGetNextAvailableWindowId();
 
       WindowXMLInterceptor* interceptor;
-#endif
 
      public:
       WindowXML(const String& xmlFilename, const String& scriptPath,
@@ -132,7 +130,7 @@ namespace XBMCAddon
       ///
       addItem(...);
 #else
-      SWIGHIDDENVIRTUAL void addItem(const Alternative<String, const ListItem*>& item, int position = INT_MAX);
+      virtual void addItem(const Alternative<String, const ListItem*>& item, int position = INT_MAX);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -156,7 +154,7 @@ namespace XBMCAddon
       ///
       addItems(...);
 #else
-      SWIGHIDDENVIRTUAL void addItems(const std::vector<Alternative<String, const XBMCAddon::xbmcgui::ListItem* > > & items);
+      virtual void addItems(const std::vector<Alternative<String, const XBMCAddon::xbmcgui::ListItem* > > & items);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -180,7 +178,7 @@ namespace XBMCAddon
       ///
       removeItem(...);
 #else
-      SWIGHIDDENVIRTUAL void removeItem(int position);
+      virtual void removeItem(int position);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -202,7 +200,7 @@ namespace XBMCAddon
       ///
       getCurrentListPosition();
 #else
-      SWIGHIDDENVIRTUAL int getCurrentListPosition();
+      virtual int getCurrentListPosition();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -226,7 +224,7 @@ namespace XBMCAddon
       ///
       setCurrentListPosition(...);
 #else
-      SWIGHIDDENVIRTUAL void setCurrentListPosition(int position);
+      virtual void setCurrentListPosition(int position);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -250,7 +248,7 @@ namespace XBMCAddon
       ///
       getListItem(...);
 #else
-      SWIGHIDDENVIRTUAL ListItem* getListItem(int position);
+      virtual ListItem* getListItem(int position);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -272,7 +270,7 @@ namespace XBMCAddon
       ///
       getListSize();
 #else
-      SWIGHIDDENVIRTUAL int getListSize();
+      virtual int getListSize();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -292,7 +290,7 @@ namespace XBMCAddon
       ///
       clearList();
 #else
-      SWIGHIDDENVIRTUAL void clearList();
+      virtual void clearList();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -322,7 +320,7 @@ namespace XBMCAddon
       ///
       setContainerProperty(...);
 #else
-      SWIGHIDDENVIRTUAL void setContainerProperty(const String &strProperty, const String &strValue);
+      virtual void setContainerProperty(const String &strProperty, const String &strValue);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -371,7 +369,7 @@ namespace XBMCAddon
       ///
       setContent(...);
 #else
-      SWIGHIDDENVIRTUAL void setContent(const String &strValue);
+      virtual void setContent(const String &strValue);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -392,18 +390,17 @@ namespace XBMCAddon
       ///
       getCurrentContainerId(...);
 #else
-      SWIGHIDDENVIRTUAL int getCurrentContainerId();
+      virtual int getCurrentContainerId();
 #endif
 
-#ifndef SWIG
       // CGUIWindow
       bool OnMessage(CGUIMessage& message) override;
       bool OnAction(const CAction& action) override;
-      SWIGHIDDENVIRTUAL void AllocResources(bool forceLoad = false);
-      SWIGHIDDENVIRTUAL void FreeResources(bool forceUnLoad = false);
-      SWIGHIDDENVIRTUAL bool OnClick(int iItem);
-      SWIGHIDDENVIRTUAL bool OnDoubleClick(int iItem);
-      SWIGHIDDENVIRTUAL void Process(unsigned int currentTime, CDirtyRegionList &dirtyregions);
+      virtual void AllocResources(bool forceLoad = false);
+      virtual void FreeResources(bool forceUnLoad = false);
+      virtual bool OnClick(int iItem);
+      virtual bool OnDoubleClick(int iItem);
+      virtual void Process(unsigned int currentTime, CDirtyRegionList &dirtyregions);
 
       bool IsMediaWindow() const override
       {
@@ -415,16 +412,16 @@ namespace XBMCAddon
       //  except it passes the message on to their respective parents.
       // Since the respective parent differences are handled by the
       // interceptor there's no reason to define this one here.
-//      SWIGHIDDENVIRTUAL void    OnDeinitWindow(int nextWindowID);
+//      virtual void    OnDeinitWindow(int nextWindowID);
 
 
     protected:
       // CGUIWindow
-      SWIGHIDDENVIRTUAL bool LoadXML(const String &strPath, const String &strPathLower);
+      virtual bool LoadXML(const String &strPath, const String &strPathLower);
 
       // CGUIMediaWindow
-      SWIGHIDDENVIRTUAL void GetContextButtons(int itemNumber, CContextButtons &buttons);
-      SWIGHIDDENVIRTUAL bool Update(const String &strPath);
+      virtual void GetContextButtons(int itemNumber, CContextButtons &buttons);
+      virtual bool Update(const String &strPath);
 
       void SetupShares();
       String m_scriptPath;
@@ -432,7 +429,6 @@ namespace XBMCAddon
       bool m_isMedia;
 
       friend class WindowXMLInterceptor;
-#endif
     };
     ///@}
 
@@ -441,10 +437,6 @@ namespace XBMCAddon
     //  accounting for this possibility through the use of making CGUIWindow a
     //  virtual base class of the pertinent subclasses. So now we're left with
     //  no good solution.
-    //
-    // <strike>So here we're going to have the 'main' hierarchy (the one visible to SWIG)
-    //  go the way intended - through WindowXML, but we're going to borrow dialog
-    //  functionality from CGUIDialog by using it as a Mixin.</strike>
     //
     // jmarshall says that this class has no reason to inherit from CGUIMediaWindow.
     //  At some point this entire hierarchy needs to be reworked. The XML handling
@@ -513,7 +505,6 @@ namespace XBMCAddon
 
       ~WindowXMLDialog() override;
 
-#ifndef SWIG
       bool OnMessage(CGUIMessage& message) override;
       bool IsDialogRunning() const override
       {
@@ -552,7 +543,6 @@ namespace XBMCAddon
       }
 
       friend class DialogJumper;
-#endif
     };
     ///@}
   }

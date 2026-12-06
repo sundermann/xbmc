@@ -55,9 +55,7 @@ namespace XBMCAddon
       std::shared_ptr<PVR::CPVRRadioRDSInfoTag> infoTag;
 
     public:
-#ifndef SWIG
       explicit InfoTagRadioRDS(const std::shared_ptr<PVR::CPVRChannel>& channel);
-#endif
       InfoTagRadioRDS();
       ~InfoTagRadioRDS() override;
 

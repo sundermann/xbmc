@@ -188,8 +188,6 @@ namespace XBMCAddon
         m_handle = m_service->Submit(spec);
       }
 
-// hide these from swig
-#ifndef SWIG
       inline bool GetPixels(unsigned int msec)
       {
         if (!m_handle)
@@ -202,7 +200,6 @@ namespace XBMCAddon
         return KODI::RENDERING::CAPTURE::CaptureCopyBGRA8(result, m_width, m_height,
                                                           m_buffer.get());
       }
-#endif
 
     };
     //@}

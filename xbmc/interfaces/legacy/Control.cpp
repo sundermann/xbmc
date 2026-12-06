@@ -10,7 +10,7 @@
 
 #include "AddonUtils.h"
 #include "FileItemList.h"
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "ServiceBroker.h"
 #include "WindowException.h"
 #include "guilib/GUIButtonControl.h"

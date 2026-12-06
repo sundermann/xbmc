@@ -67,7 +67,7 @@ Start doxygen documentation for add-ons always with `///` and on Kodi itself wit
   ///
   setCoordinateResolution(...);
 #else
-  SWIGHIDDENVIRTUAL bool setCoordinateResolution(long res, int &nothingExample);
+  virtual bool setCoordinateResolution(long res, int &nothingExample);
 #endif
 \endverbatim
 - \verbatim /// \ingroup\endverbatim - Define the group where the documentation part comes in.

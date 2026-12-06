@@ -19,7 +19,7 @@
 #include "ListItem.h"
 #include "PlayList.h"
 #include "cores/IPlayerCallback.h"
-#include "swighelper.h"
+
 
 #include <vector>
 
@@ -68,7 +68,7 @@ namespace XBMCAddon
       void playCurrent(bool windowed = false);
 
     public:
-#if !defined SWIG && !defined DOXYGEN_SHOULD_SKIP_THIS
+#ifndef DOXYGEN_SHOULD_SKIP_THIS
       static PlayParameter defaultPlayParameter;
 #endif
 
@@ -852,7 +852,7 @@ namespace XBMCAddon
       void setVideoStream(int iStream);
 #endif
 
-#if !defined SWIG && !defined DOXYGEN_SHOULD_SKIP_THIS
+#ifndef DOXYGEN_SHOULD_SKIP_THIS
       void OnPlayBackStarted(const CFileItem& file) override;
       void OnAVStarted(const CFileItem& file) override;
       void OnAVChange() override;

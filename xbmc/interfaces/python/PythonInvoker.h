@@ -10,7 +10,7 @@
 
 #include "interfaces/generic/IPythonInvoker.h"
 #include "interfaces/legacy/Addon.h"
-#include "interfaces/python/LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "threads/CriticalSection.h"
 #include "threads/Event.h"
 
@@ -20,6 +20,7 @@
 #include <vector>
 
 typedef struct _object PyObject;
+using PyThreadState = struct _ts;
 
 class XBPython;
 
@@ -70,7 +71,7 @@ private:
   std::atomic<int> m_raisingExit{0}; // stop() thread states in this interpreter
   CEvent m_stoppedEvent;
 
-  XBMCAddon::AddonClass::Ref<XBMCAddon::Python::PythonLanguageHook> m_languageHook;
+  XBMCAddon::AddonClass::Ref<XBMCAddon::InterpreterContext> m_languageHook;
 
   static CCriticalSection s_critical;
 

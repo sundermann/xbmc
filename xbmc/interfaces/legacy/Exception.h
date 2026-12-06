@@ -11,7 +11,6 @@
 #include "commons/Exception.h"
 #include "utils/log.h"
 
-#ifndef SWIG
 namespace XBMCAddon
 {
   XBMCCOMMONS_STANDARD_EXCEPTION(WrongTypeException);
@@ -43,7 +42,6 @@ namespace XBMCAddon
     inline UnhandledException(const char* _message,...) : Exception("UnhandledException") { XBMCCOMMONS_COPYVARARGS(_message); }
   };
 }
-#endif
 
 /**
  * These macros allow the easy declaration (and definition) of parent

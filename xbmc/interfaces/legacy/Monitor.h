@@ -34,7 +34,6 @@ namespace XBMCAddon
     public:
       Monitor();
 
-#ifndef SWIG
       inline void    OnSettingsChanged() { XBMC_TRACE; invokeCallback(new CallbackFunction<Monitor>(this,&Monitor::onSettingsChanged)); }
       inline void    OnScreensaverActivated() { XBMC_TRACE; invokeCallback(new CallbackFunction<Monitor>(this,&Monitor::onScreensaverActivated)); }
       inline void    OnScreensaverDeactivated() { XBMC_TRACE; invokeCallback(new CallbackFunction<Monitor>(this,&Monitor::onScreensaverDeactivated)); }
@@ -78,7 +77,6 @@ namespace XBMCAddon
        * Called from XBPython to notify registered monitors that a script is aborting/ending.
        */
       void AbortNotify();
-#endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
       ///

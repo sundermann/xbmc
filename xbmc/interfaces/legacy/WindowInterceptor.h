@@ -16,7 +16,6 @@ namespace XBMCAddon
   namespace xbmcgui
   {
 
-#ifndef SWIG
     class Window;
     class ref;
 
@@ -205,6 +204,5 @@ namespace XBMCAddon
 #undef checkedb
 #undef checkedv
 
-#endif
   }
 }

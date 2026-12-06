@@ -34,7 +34,7 @@
 
 namespace XBMCAddon
 {
-class LanguageHook;
+class InterpreterContext;
 }
 
 namespace XBMCAddonUtils
@@ -42,11 +42,11 @@ namespace XBMCAddonUtils
   class GuiLock
   {
   public:
-    GuiLock(XBMCAddon::LanguageHook* languageHook, bool offScreen);
+    GuiLock(XBMCAddon::InterpreterContext* languageHook, bool offScreen);
     ~GuiLock();
 
   protected:
-    XBMCAddon::LanguageHook* m_languageHook = nullptr;
+    XBMCAddon::InterpreterContext* m_languageHook = nullptr;
     bool m_offScreen = false;
   };
 

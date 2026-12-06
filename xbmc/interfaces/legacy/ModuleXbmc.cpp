@@ -14,7 +14,7 @@
 #include "DatabaseManager.h"
 #include "FileItem.h"
 #include "GUIInfoManager.h"
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "ServiceBroker.h"
 #include "Util.h"
 #include "addons/Skin.h"
@@ -150,10 +150,10 @@ namespace XBMCAddon
       XbmcThreads::EndTime<> endTime{std::chrono::milliseconds(timemillis)};
       while (!endTime.IsTimePast())
       {
-        LanguageHook* lh = NULL;
+        InterpreterContext* lh = NULL;
         {
           DelayedCallGuard dcguard;
-          lh = dcguard.getLanguageHook(); // borrow this
+          lh = dcguard.getInterpreterContext(); // borrow this
           long nextSleep = endTime.GetTimeLeft().count();
           if (nextSleep > 100)
             nextSleep = 100; // only sleep for 100 millis

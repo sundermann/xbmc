@@ -8,7 +8,7 @@
 
 #include "AddonUtils.h"
 
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "ServiceBroker.h"
 #include "addons/Skin.h"
 #include "application/Application.h"
@@ -20,11 +20,11 @@
 
 namespace XBMCAddonUtils
 {
-  GuiLock::GuiLock(XBMCAddon::LanguageHook* languageHook, bool offScreen)
+  GuiLock::GuiLock(XBMCAddon::InterpreterContext* languageHook, bool offScreen)
     : m_languageHook(languageHook), m_offScreen(offScreen)
   {
     if (!m_languageHook)
-      m_languageHook = XBMCAddon::LanguageHook::GetLanguageHook();
+      m_languageHook = XBMCAddon::InterpreterContext::GetCurrent();
     if (m_languageHook)
       m_languageHook->DelayedCallOpen();
 

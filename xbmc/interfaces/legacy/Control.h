@@ -14,7 +14,7 @@
 #include "guilib/GUIControl.h"
 #include "guilib/GUIFont.h"
 #include "input/actions/ActionIDs.h"
-#include "swighelper.h"
+
 #include "utils/ColorUtils.h"
 
 #include <vector>
@@ -66,9 +66,7 @@ namespace XBMCAddon
     public:
       ~Control() override;
 
-#ifndef SWIG
       virtual CGUIControl* Create();
-#endif
 
       // currently we only accept messages from a button or controllist with a select action
       virtual bool canAcceptMessages(int actionId) { return false; }
@@ -601,7 +599,6 @@ namespace XBMCAddon
       virtual void controlRight(const Control* control);
 #endif
 
-#ifndef SWIG
       int iControlId = 0;
       int iParentId = 0;
       int dwPosX = 0;
@@ -615,7 +612,6 @@ namespace XBMCAddon
       std::string m_label{};
       bool m_visible{true};
       CGUIControl* pGUIControl = nullptr;
-#endif
 
     };
     /// @}
@@ -692,7 +688,6 @@ namespace XBMCAddon
                                const char* upDisabled, const char* downDisabled);
 #endif
 
-#ifndef SWIG
       KODI::UTILS::COLOR::Color color;
       std::string strTextureUp;
       std::string strTextureDown;
@@ -700,7 +695,6 @@ namespace XBMCAddon
       std::string strTextureDownFocus;
       std::string strTextureUpDisabled;
       std::string strTextureDownDisabled;
-#endif
 
     private:
       ControlSpin();
@@ -836,7 +830,6 @@ namespace XBMCAddon
                             const String& label2 = emptyString);
 #endif
 
-#ifndef SWIG
       ControlLabel() = default;
 
       std::string strFont;
@@ -849,7 +842,6 @@ namespace XBMCAddon
 
       CGUIControl* Create() override;
 
-#endif
     };
     /// @}
 
@@ -1031,7 +1023,6 @@ namespace XBMCAddon
       virtual String getText();
 #endif
 
-#ifndef SWIG
       ControlEdit() = default;
 
       std::string strFont;
@@ -1043,7 +1034,6 @@ namespace XBMCAddon
       uint32_t align;
 
       CGUIControl* Create() override;
-#endif
 
       // setType() Method
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -1594,7 +1584,6 @@ namespace XBMCAddon
       virtual void setStaticContent(const ListItemList* items);
 #endif
 
-#ifndef SWIG
       void sendLabelBind(int tail);
 
       bool canAcceptMessages(int actionId) override
@@ -1623,7 +1612,6 @@ namespace XBMCAddon
       uint32_t alignmentY;
 
       CGUIControl* Create() override;
-#endif
     };
     /// @}
 
@@ -1759,7 +1747,6 @@ namespace XBMCAddon
       virtual void reset();
 #endif
 
-#ifndef SWIG
       std::string strFont;
       KODI::UTILS::COLOR::Color textColor;
       std::vector<std::string> vecLabels;
@@ -1768,7 +1755,6 @@ namespace XBMCAddon
       CGUIControl* Create() override;
 
       ControlFadeLabel() = default;
-#endif
     };
     /// @}
 
@@ -1963,14 +1949,12 @@ namespace XBMCAddon
       virtual void autoScroll(int delay, int time, int repeat);
 #endif
 
-#ifndef SWIG
       std::string strFont;
       KODI::UTILS::COLOR::Color textColor;
 
       CGUIControl* Create() override;
 
       ControlTextBox() = default;
-#endif
     };
     /// @}
 
@@ -2077,7 +2061,6 @@ namespace XBMCAddon
       virtual void setColorDiffuse(const char* hexString);
 #endif
 
-#ifndef SWIG
       ControlImage() = default;
 
       std::string strFileName;
@@ -2085,7 +2068,6 @@ namespace XBMCAddon
       KODI::UTILS::COLOR::Color colorDiffuse;
 
       CGUIControl* Create() override;
-#endif
     };
     /// @}
 
@@ -2216,7 +2198,6 @@ namespace XBMCAddon
       virtual float getPercent();
 #endif
 
-#ifndef SWIG
       std::string strTextureLeft;
       std::string strTextureMid;
       std::string strTextureRight;
@@ -2227,7 +2208,6 @@ namespace XBMCAddon
 
       CGUIControl* Create() override;
       ControlProgress() = default;
-#endif
     };
     /// @}
 
@@ -2429,7 +2409,6 @@ namespace XBMCAddon
       virtual String getLabel2();
 #endif
 
-#ifndef SWIG
       bool canAcceptMessages(int actionId) override { return true; }
 
       int textOffsetX = 0;
@@ -2449,7 +2428,6 @@ namespace XBMCAddon
       CGUIControl* Create() override;
 
       ControlButton() = default;
-#endif
     };
     /// @}
 
@@ -2495,11 +2473,9 @@ namespace XBMCAddon
     public:
       ControlGroup(long x, long y, long width, long height);
 
-#ifndef SWIG
       CGUIControl* Create() override;
 
       inline ControlGroup() = default;
-#endif
     };
     /// @}
 
@@ -2538,11 +2514,9 @@ namespace XBMCAddon
     public:
       ControlVideoWindow(long x, long y, long width, long height);
 
-#ifndef SWIG
       CGUIControl* Create() override;
 
       inline ControlVideoWindow() = default;
-#endif
     };
     /// @}
 
@@ -2768,7 +2742,6 @@ namespace XBMCAddon
       virtual void setRadioDimension(long x, long y, long width, long height);
 #endif
 
-#ifndef SWIG
       bool canAcceptMessages(int actionId) override { return true; }
 
       std::string strFont;
@@ -2793,7 +2766,6 @@ namespace XBMCAddon
       CGUIControl* Create() override;
 
       ControlRadioButton() = default;
-#endif
     };
     /// @}
 
@@ -3001,7 +2973,6 @@ namespace XBMCAddon
       virtual void setFloat(float value, float min, float delta, float max);
 #endif
 
-#ifndef SWIG
       std::string strTextureBack;
       std::string strTextureBackDisabled;
       std::string strTexture;
@@ -3012,7 +2983,6 @@ namespace XBMCAddon
       CGUIControl* Create() override;
 
       inline ControlSlider() = default;
-#endif
     };
     /// @}
   }

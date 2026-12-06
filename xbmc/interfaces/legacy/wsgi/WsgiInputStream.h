@@ -70,7 +70,7 @@ namespace XBMCAddon
       std::vector<String> readlines(unsigned long sizehint = 0) const;
 #endif
 
-#if !defined SWIG && !defined DOXYGEN_SHOULD_SKIP_THIS
+#ifndef DOXYGEN_SHOULD_SKIP_THIS
       WsgiInputStreamIterator(const String& data, bool end = false);
 
       WsgiInputStreamIterator& operator++();
@@ -104,7 +104,7 @@ namespace XBMCAddon
       WsgiInputStream();
       ~WsgiInputStream() override;
 
-#if !defined SWIG && !defined DOXYGEN_SHOULD_SKIP_THIS
+#ifndef DOXYGEN_SHOULD_SKIP_THIS
       WsgiInputStreamIterator* begin();
       WsgiInputStreamIterator* end();
 
