@@ -196,9 +196,7 @@ bool CPluginDirectory::AddItems(int handle, const CFileItemList *items, int tota
   if (!dir)
     return false;
 
-  CFileItemList pItemList;
-  pItemList.Copy(*items);
-  dir->m_listItems->Append(pItemList);
+  dir->m_listItems->Append(*items);
   dir->m_totalItems = totalItems;
 
   return !dir->m_cancelled;

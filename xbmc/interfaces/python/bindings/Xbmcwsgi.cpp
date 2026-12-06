@@ -17,7 +17,7 @@ using namespace XBMCAddon;
 using namespace XBMCAddon::xbmcwsgi;
 using namespace KODI::PYTHON;
 
-PYBIND11_MODULE(xbmcwsgi, m, py::multiple_interpreters::shared_gil())
+PYBIND11_MODULE(xbmcwsgi, m, py::multiple_interpreters::per_interpreter_gil())
 {
   InitializeModule(m);
 

@@ -160,51 +160,61 @@ namespace XBMCAddon
 
     int InfoTagVideo::getDbId()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_iDbId;
     }
 
     String InfoTagVideo::getDirector()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return StringUtils::Join(infoTag->m_director, CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_videoItemSeparator);
     }
 
     std::vector<String> InfoTagVideo::getDirectors()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_director;
     }
 
     String InfoTagVideo::getWritingCredits()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return StringUtils::Join(infoTag->m_writingCredits, CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_videoItemSeparator);
     }
 
     std::vector<String> InfoTagVideo::getWriters()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_writingCredits;
     }
 
     String InfoTagVideo::getGenre()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return StringUtils::Join(infoTag->m_genre, CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_videoItemSeparator);
     }
 
     std::vector<String> InfoTagVideo::getGenres()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_genre;
     }
 
     String InfoTagVideo::getTagLine()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strTagLine;
     }
 
     String InfoTagVideo::getPlotOutline()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strPlotOutline;
     }
 
     String InfoTagVideo::getPlot()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strPlot;
     }
 
@@ -217,16 +227,19 @@ namespace XBMCAddon
 
     String InfoTagVideo::getTVShowTitle()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strShowTitle;
     }
 
     String InfoTagVideo::getTitle()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strTitle;
     }
 
     String InfoTagVideo::getMediaType()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_type;
     }
 
@@ -242,16 +255,19 @@ namespace XBMCAddon
 
     int InfoTagVideo::getVotesAsInt(const String& type /* = "" */)
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetRating(type).votes;
     }
 
     String InfoTagVideo::getCast()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetCast("\n", true);
     }
 
     std::vector<Actor*> InfoTagVideo::getActors()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       std::vector<Actor*> actors;
       actors.reserve(infoTag->m_cast.size());
 
@@ -263,56 +279,67 @@ namespace XBMCAddon
 
     ContentGeometry* InfoTagVideo::getContentGeometry()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return new ContentGeometry(infoTag->ResolveContentGeometry());
     }
 
     String InfoTagVideo::getFile()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strFile;
     }
 
     String InfoTagVideo::getPath()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strPath;
     }
 
     String InfoTagVideo::getFilenameAndPath()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strFileNameAndPath;
     }
 
     String InfoTagVideo::getIMDBNumber()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetUniqueID();
     }
 
     int InfoTagVideo::getSeason()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_iSeason;
     }
 
     int InfoTagVideo::getEpisode()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_iEpisode;
     }
 
     int InfoTagVideo::getYear()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetYear();
     }
 
     double InfoTagVideo::getRating(const String& type /* = "" */)
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return static_cast<double>(infoTag->GetRating(type).rating);
     }
 
     int InfoTagVideo::getUserRating()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_iUserRating;
     }
 
     int InfoTagVideo::getPlayCount()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetPlayCount();
     }
 
@@ -321,21 +348,25 @@ namespace XBMCAddon
       CLog::Log(LOGWARNING, "InfoTagVideo.getLastPlayed() is deprecated and might be removed in "
                             "future Kodi versions. Please use InfoTagVideo.getLastPlayedAsW3C().");
 
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_lastPlayed.GetAsLocalizedDateTime();
     }
 
     String InfoTagVideo::getLastPlayedAsW3C()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_lastPlayed.GetAsW3CDateTime();
     }
 
     String InfoTagVideo::getOriginalTitle()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strOriginalTitle;
     }
 
     String InfoTagVideo::getOriginalLanguage()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetOriginalLanguage().ToString();
     }
 
@@ -344,11 +375,13 @@ namespace XBMCAddon
       CLog::Log(LOGWARNING, "InfoTagVideo.getPremiered() is deprecated and might be removed in "
                             "future Kodi versions. Please use InfoTagVideo.getPremieredAsW3C().");
 
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetPremiered().GetAsLocalizedDate();
     }
 
     String InfoTagVideo::getPremieredAsW3C()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetPremiered().GetAsW3CDate();
     }
 
@@ -357,51 +390,61 @@ namespace XBMCAddon
       CLog::Log(LOGWARNING, "InfoTagVideo.getFirstAired() is deprecated and might be removed in "
                             "future Kodi versions. Please use InfoTagVideo.getFirstAiredAsW3C().");
 
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_firstAired.GetAsLocalizedDate();
     }
 
     String InfoTagVideo::getFirstAiredAsW3C()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_firstAired.GetAsW3CDate();
     }
 
     String InfoTagVideo::getTrailer()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strTrailer;
     }
 
     std::vector<std::string> InfoTagVideo::getArtist()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_artist;
     }
 
     String InfoTagVideo::getAlbum()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_strAlbum;
     }
 
     int InfoTagVideo::getTrack()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->m_iTrack;
     }
 
     unsigned int InfoTagVideo::getDuration()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetDuration();
     }
 
     double InfoTagVideo::getResumeTime()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetResumePoint().timeInSeconds;
     }
 
     double InfoTagVideo::getResumeTimeTotal()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetResumePoint().totalTimeInSeconds;
     }
 
     String InfoTagVideo::getUniqueID(const char* key)
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       return infoTag->GetUniqueID(key);
     }
 
@@ -630,6 +673,7 @@ namespace XBMCAddon
 
     void InfoTagVideo::setVideoAssetTitle(const String& videoAssetTitle)
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       setVideoAssetTitleRaw(infoTag, videoAssetTitle);
     }
 
@@ -695,6 +739,7 @@ namespace XBMCAddon
 
     void InfoTagVideo::setMediaType(const String& mediaType)
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, offscreen);
       setMediaTypeRaw(infoTag, mediaType);
     }
 

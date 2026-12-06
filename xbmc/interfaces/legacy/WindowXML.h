@@ -92,12 +92,6 @@ namespace XBMCAddon
       std::string sFallBackPath;
 
     protected:
-      /**
-       * This helper retrieves the next available id. It is doesn't
-       *  assume that the global lock is already being held.
-       */
-      static int lockingGetNextAvailableWindowId();
-
       WindowXMLInterceptor* interceptor;
 
      public:

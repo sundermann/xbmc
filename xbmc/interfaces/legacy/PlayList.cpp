@@ -8,6 +8,7 @@
 
 #include "PlayList.h"
 
+#include "AddonUtils.h"
 #include "FileItemList.h"
 #include "PlayListPlayer.h"
 #include "ServiceBroker.h"
@@ -39,6 +40,17 @@ namespace XBMCAddon
 
     void PlayList::add(const String& url, XBMCAddon::xbmcgui::ListItem* listitem, int index)
     {
+      if (listitem && listitem->m_offscreen)
+      {
+        // Offscreen items and their tags rely on this interpreter's GIL, which GuiLock releases.
+        listitem->item->SetPath(url);
+        auto item = std::make_shared<CFileItem>(*listitem->item);
+        XBMCAddonUtils::GuiLock lock(languageHook, false);
+        pPlayList->Insert(item, index);
+        return;
+      }
+
+      XBMCAddonUtils::GuiLock lock(languageHook, false);
       CFileItemList items;
 
       if (listitem != NULL)
@@ -79,6 +91,7 @@ namespace XBMCAddon
             return false;
 
           // clear current playlist
+          XBMCAddonUtils::GuiLock lock(languageHook, false);
           CServiceBroker::GetPlaylistPlayer().ClearPlaylist(PLAYLIST::Id{this->iPlayList});
 
           // add each item of the playlist to the playlistplayer
@@ -101,37 +114,44 @@ namespace XBMCAddon
 
     void PlayList::remove(const char* filename)
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, false);
       pPlayList->Remove(filename);
     }
 
     void PlayList::clear()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, false);
       pPlayList->Clear();
     }
 
     int PlayList::size()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, false);
       return pPlayList->size();
     }
 
     void PlayList::shuffle()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, false);
       pPlayList->Shuffle();
     }
 
     void PlayList::unshuffle()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, false);
       pPlayList->UnShuffle();
     }
 
     int PlayList::getposition()
     {
+      XBMCAddonUtils::GuiLock lock(languageHook, false);
       return CServiceBroker::GetPlaylistPlayer().GetCurrentItemIdx();
     }
 
     XBMCAddon::xbmcgui::ListItem* PlayList::operator [](long i)
     {
-      int iPlayListSize = size();
+      XBMCAddonUtils::GuiLock lock(languageHook, false);
+      const int iPlayListSize = pPlayList->size();
 
       long pos = i;
       if (pos < 0) pos += iPlayListSize;

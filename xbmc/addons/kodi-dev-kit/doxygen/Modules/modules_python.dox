@@ -56,6 +56,13 @@ code itself, is to add a lib directory and place an __init__.py file and other
 third-party modules inside it. These modules may then normally be imported using
 from lib import some module.
 
+If a native extension cannot be loaded with an independent Python GIL, add
+`<requires-shared-gil>true</requires-shared-gil>` to the add-on's metadata
+extension in `addon.xml`. If the native extension is supplied by a Python
+module add-on, set the flag on that module instead. Kodi also checks enabled
+Python module dependencies declared indirectly through other Python modules.
+Kodi does not retry scripts automatically after a rejected import.
+
 _ _ _
 
 Python plugins versus scripts

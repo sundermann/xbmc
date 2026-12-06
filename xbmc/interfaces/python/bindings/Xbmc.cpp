@@ -171,7 +171,7 @@ public:
 
 } // namespace
 
-PYBIND11_MODULE(xbmc, m, py::multiple_interpreters::shared_gil())
+PYBIND11_MODULE(xbmc, m, py::multiple_interpreters::per_interpreter_gil())
 {
   InitializeModule(m);
 

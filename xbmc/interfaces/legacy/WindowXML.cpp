@@ -145,16 +145,10 @@ namespace XBMCAddon
       m_scriptPath = scriptPath;
 //      sXMLFileName = strSkinPath;
 
-      interceptor = new WindowXMLInterceptor(this, lockingGetNextAvailableWindowId(),strSkinPath.c_str());
+      std::unique_lock lock(CServiceBroker::GetWinSystem()->GetGfxContext());
+      interceptor = new WindowXMLInterceptor(this, getNextAvailableWindowId(), strSkinPath.c_str());
       setWindow(interceptor);
       interceptor->SetCoordsRes(res);
-    }
-
-    int WindowXML::lockingGetNextAvailableWindowId()
-    {
-      XBMC_TRACE;
-      std::unique_lock lock(CServiceBroker::GetWinSystem()->GetGfxContext());
-      return getNextAvailableWindowId();
     }
 
     void WindowXML::addItem(const Alternative<String, const ListItem*>& item, int position)

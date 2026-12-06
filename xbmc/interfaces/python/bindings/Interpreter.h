@@ -20,10 +20,12 @@ class Callback;
 
 namespace KODI::PYTHON
 {
+enum class InterpreterMode;
+
 class Interpreter
 {
 public:
-  Interpreter();
+  explicit Interpreter(InterpreterMode mode);
   ~Interpreter();
 
   PyThreadState* GetThreadState() const;

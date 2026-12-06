@@ -18,7 +18,9 @@
 #include "guilib/test/TestGUIStubs.h"
 #include "input/actions/Action.h"
 #include "input/actions/ActionIDs.h"
+#include "interfaces/legacy/AddonUtils.h"
 #include "interfaces/python/AddonPythonInvoker.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "interfaces/python/bindings/Interpreter.h"
 #include "platform/Environment.h"
 #include "test/TestUtils.h"
@@ -490,6 +492,15 @@ xbmcplugin.addDirectoryItems(-1, items)
 assert finalized[-1][1] == 'movie.mp4'
 del finalized
 )py"));
+}
+
+TEST_F(TestPythonBindings, OffscreenGuiLockKeepsGil)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  const auto context = XBMCAddon::InterpreterContext::Get();
+  auto* const state = PyThreadState_Get();
+  XBMCAddonUtils::GuiLock lock(context.get(), true);
+  EXPECT_EQ(PyThreadState_GetUnchecked(), state);
 }
 
 TEST_F(TestPythonBindings, InfoTagsKeepListItemAlive)

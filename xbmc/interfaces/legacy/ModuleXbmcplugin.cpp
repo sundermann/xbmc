@@ -8,10 +8,13 @@
 
 #include "ModuleXbmcplugin.h"
 
+#include "AddonUtils.h"
 #include "FileItem.h"
 #include "FileItemList.h"
 #include "SortFileItem.h"
 #include "filesystem/PluginDirectory.h"
+
+#include <memory>
 
 namespace XBMCAddon
 {
@@ -24,6 +27,7 @@ namespace XBMCAddon
       if (listItem == nullptr)
         throw new XBMCAddon::WrongTypeException("None not allowed as argument for listitem");
       AddonClass::Ref<xbmcgui::ListItem> pListItem(listItem);
+      XBMCAddonUtils::GuiLock lock(nullptr, pListItem->m_offscreen);
       pListItem->item->SetPath(url);
       pListItem->item->SetFolder(isFolder);
 
@@ -41,9 +45,11 @@ namespace XBMCAddon
         const String& url = item.first();
         const XBMCAddon::xbmcgui::ListItem* pListItem = item.second();
         bool bIsFolder = item.GetNumValuesSet() > 2 ? item.third() : false;
+        // A playlist item can be reused by the next tuple or by another interpreter.
+        XBMCAddonUtils::GuiLock lock(nullptr, pListItem->m_offscreen);
         pListItem->item->SetPath(url);
         pListItem->item->SetFolder(bIsFolder);
-        fitems.Add(pListItem->item);
+        fitems.Add(std::make_shared<CFileItem>(*pListItem->item));
       }
 
       // call the directory class to add our items
@@ -62,6 +68,7 @@ namespace XBMCAddon
       if (listItem == nullptr)
         throw new XBMCAddon::WrongTypeException("None not allowed as argument for listitem");
       AddonClass::Ref<xbmcgui::ListItem> pListItem(listItem);
+      XBMCAddonUtils::GuiLock lock(nullptr, pListItem->m_offscreen);
       XFILE::CPluginDirectory::SetResolvedUrl(handle, succeeded, pListItem->item.get());
     }
 
