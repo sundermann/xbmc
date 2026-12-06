@@ -14,9 +14,7 @@
 #include "addons/IAddon.h"
 #include "addons/addoninfo/AddonInfo.h"
 #include "addons/addoninfo/AddonType.h"
-#include "interfaces/generic/ILanguageInvocationHandler.h"
-#include "interfaces/generic/ILanguageInvoker.h"
-#include "interfaces/generic/LanguageInvokerThread.h"
+#include "interfaces/generic/PythonScriptWorker.h"
 #include "interfaces/generic/ScriptRunner.h"
 #include "threads/SystemClock.h"
 #include "utils/FileUtils.h"
@@ -24,6 +22,11 @@
 #include "utils/URIUtils.h"
 #include "utils/XTimeUtils.h"
 #include "utils/log.h"
+
+#ifdef HAS_PYTHON
+#include "interfaces/python/AddonPythonInvoker.h"
+#include "interfaces/python/XBPython.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -33,7 +36,6 @@
 #include <mutex>
 #include <set>
 #include <string>
-#include <tuple>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -96,11 +98,10 @@ void CScriptInvocationManager::Process()
 
   ReleaseRetiredThreads();
 
-  // we can leave the lock now
-  lock.unlock();
-
-  // let the invocation handlers do their processing
-  std::ranges::for_each(m_invocationHandlers, [](auto& handler) { handler.second->Process(); });
+#ifdef HAS_PYTHON
+  if (m_python)
+    m_python->Process();
+#endif
 }
 
 void CScriptInvocationManager::Uninitialize()
@@ -114,7 +115,7 @@ void CScriptInvocationManager::Uninitialize()
   m_reusableThreads.clear();
 
   // make sure all scripts are done
-  std::vector<LanguageInvokerThread> tempList;
+  std::vector<RunningScript> tempList;
   std::ranges::transform(m_scripts, std::back_inserter(tempList),
                          [](const auto& script) { return script.second; });
 
@@ -132,7 +133,7 @@ void CScriptInvocationManager::Uninitialize()
 
   // finally stop and remove the finished threads but we do it outside of any
   // locks in case of any callbacks from the stop or destruction logic of
-  // CLanguageInvokerThread or the ILanguageInvoker implementation
+  // CPythonScriptWorker or its invoker
   std::ranges::for_each(tempList,
                         [](auto& val)
                         {
@@ -156,77 +157,37 @@ void CScriptInvocationManager::Uninitialize()
                                     "waiting for it",
                                     val.script);
                           // never released: destroying the thread would join it
-                          new std::shared_ptr<CLanguageInvokerThread>(val.thread);
+                          new std::shared_ptr<CPythonScriptWorker>(val.thread);
                         });
 
   lock.lock();
 
   tempList.clear();
 
-  // uninitialize all invocation handlers and then remove them
-  std::ranges::for_each(m_invocationHandlers,
-                        [](auto& handler) { handler.second->Uninitialize(); });
-
-  m_invocationHandlers.clear();
+#ifdef HAS_PYTHON
+  if (auto* python = std::exchange(m_python, nullptr))
+    python->Uninitialize();
+#endif
 }
 
-void CScriptInvocationManager::RegisterLanguageInvocationHandler(
-    ILanguageInvocationHandler* invocationHandler, const std::string& extension)
+void CScriptInvocationManager::SetPython(XBPython* python)
 {
-  if (invocationHandler == nullptr || extension.empty())
-    return;
-
-  std::string ext = extension;
-  StringUtils::ToLower(ext);
-  if (!StringUtils::StartsWithNoCase(ext, "."))
-    ext = "." + ext;
-
   std::unique_lock lock(m_critSection);
-
-  const bool known =
-      std::ranges::any_of(m_invocationHandlers, [invocationHandler](const auto& handler)
-                          { return handler.second == invocationHandler; });
-
-  bool inserted;
-  std::tie(std::ignore, inserted) = m_invocationHandlers.emplace(ext, invocationHandler);
-
-  // automatically initialize the invocation handler if it's a new one
-  if (inserted && !known)
-    invocationHandler->Initialize();
+  m_python = python;
 }
 
-void CScriptInvocationManager::RegisterLanguageInvocationHandler(
-    ILanguageInvocationHandler* invocationHandler, const std::set<std::string>& extensions)
+bool CScriptInvocationManager::HasPythonInvoker(const std::string& script) const
 {
-  if (invocationHandler == nullptr || extensions.empty())
-    return;
-
-  std::ranges::for_each(extensions, [&invocationHandler, this](const auto& extension)
-                        { RegisterLanguageInvocationHandler(invocationHandler, extension); });
-}
-
-void CScriptInvocationManager::UnregisterLanguageInvocationHandler(ILanguageInvocationHandler *invocationHandler)
-{
-  if (invocationHandler == nullptr)
-    return;
-
   std::unique_lock lock(m_critSection);
-  //  get all extensions of the given language invoker
-  std::erase_if(m_invocationHandlers, [&invocationHandler](const auto& handler)
-                { return handler.second == invocationHandler; });
-
-  // automatically uninitialize the invocation handler
-  invocationHandler->Uninitialize();
+  return (m_python || m_testInvokerFactory) &&
+         StringUtils::EqualsNoCase(URIUtils::GetExtension(script), ".py");
 }
 
-bool CScriptInvocationManager::HasLanguageInvoker(const std::string &script) const
+void CScriptInvocationManager::SetInvokerFactoryForTesting(
+    std::function<std::unique_ptr<IPythonInvoker>()> factory)
 {
-  std::string extension = URIUtils::GetExtension(script);
-  StringUtils::ToLower(extension);
-
   std::unique_lock lock(m_critSection);
-  const auto it = m_invocationHandlers.find(extension);
-  return it != m_invocationHandlers.end() && it->second != nullptr;
+  m_testInvokerFactory = std::move(factory);
 }
 
 void CScriptInvocationManager::ReleaseReusableThreads(const std::string& script)
@@ -240,7 +201,7 @@ void CScriptInvocationManager::ReleaseReusableThreads(const std::string& script)
         if (reusable.claimed || reusable.thread->RunPending())
           return false;
 
-        if (const LanguageInvokerThread running{getInvokerThread(reusable.thread->GetId())};
+        if (const RunningScript running{GetRunningScript(reusable.thread->GetId())};
             running.thread == nullptr || running.done)
           return true;
 
@@ -305,7 +266,7 @@ int CScriptInvocationManager::GetReusablePluginHandle(const std::string& script)
                                           })};
     if (bound == m_reusableThreads.end())
       break;
-    if (!bound->claimed && bound->thread->Reuseable(script))
+    if (!bound->claimed && bound->thread->Reusable(script))
     {
       bound->claimed = true;
       bound->claimedAt = std::chrono::steady_clock::now();
@@ -334,7 +295,7 @@ int CScriptInvocationManager::GetReusablePluginHandle(const std::string& script)
   // for a run that doesn't wait for its own, one bound to another affinity, borrowed for the run
   const auto isFree{
       [&script](const ReusableThread& reusable)
-      { return !reusable.claimed && !reusable.retired && reusable.thread->Reuseable(script); }};
+      { return !reusable.claimed && !reusable.retired && reusable.thread->Reusable(script); }};
   auto free{std::ranges::find_if(m_reusableThreads, [&isFree](const ReusableThread& reusable)
                                  { return reusable.affinity == 0 && isFree(reusable); })};
   if (free == m_reusableThreads.end() && boundIsSlow)
@@ -431,58 +392,32 @@ void CScriptInvocationManager::ForgetAffinity(uint64_t affinity)
   m_released.notify_all();
 }
 
-std::shared_ptr<ILanguageInvoker> CScriptInvocationManager::GetLanguageInvoker(
-    const std::string& script, int pluginHandle /* = -1 */)
+int CScriptInvocationManager::ExecuteAsync(const std::string& script,
+                                           const ADDON::AddonPtr& addon,
+                                           const std::vector<std::string>& arguments,
+                                           bool reusable,
+                                           int pluginHandle)
 {
-  std::unique_lock lock(m_critSection);
-
-  if (const auto claimed = std::ranges::find_if(
-          m_reusableThreads, [pluginHandle](const ReusableThread& reusable)
-          { return reusable.claimed && reusable.pluginHandle == pluginHandle; });
-      pluginHandle >= 0 && claimed != m_reusableThreads.end() && !claimed->retired &&
-      claimed->thread->Reuseable(script))
-  {
-    CLog::Log(LOGDEBUG, "{} - Reusing LanguageInvokerThread {} for script {}", __FUNCTION__,
-              claimed->thread->GetId(), script);
-    return claimed->thread->GetInvoker();
-  }
-
-  // Threads kept for other scripts go first, also for a run that then takes a free kept thread
-  ReleaseReusableThreads(script);
-
-  // A run without a handle, such as a plugin's action, takes a free kept thread for the run
-  if (pluginHandle < 0)
-  {
-    const auto free{std::ranges::find_if(m_reusableThreads,
-                                         [&script](const ReusableThread& reusable)
-                                         {
-                                           return !reusable.claimed && !reusable.retired &&
-                                                  reusable.affinity == 0 &&
-                                                  reusable.thread->Reuseable(script);
-                                         })};
-    if (free != m_reusableThreads.end())
-    {
-      free->claimed = true;
-      return free->thread->GetInvoker();
-    }
-  }
-
-  std::string extension = URIUtils::GetExtension(script);
-  StringUtils::ToLower(extension);
-
-  const auto it = m_invocationHandlers.find(extension);
-  if (it != m_invocationHandlers.end() && it->second != nullptr)
-    return it->second->CreateInvoker();
-
-  return {};
+  return ExecuteAsync(script, addon, arguments, reusable, pluginHandle, {});
 }
 
-int CScriptInvocationManager::ExecuteAsync(
-    const std::string& script,
-    const ADDON::AddonPtr& addon /* = ADDON::AddonPtr() */,
-    const std::vector<std::string>& arguments /* = std::vector<std::string>() */,
-    bool reuseable /* = false */,
-    int pluginHandle /* = -1 */)
+int CScriptInvocationManager::ExecuteAsync(const std::string& script,
+                                           std::unique_ptr<IPythonInvoker> invoker,
+                                           const ADDON::AddonPtr& addon,
+                                           const std::vector<std::string>& arguments)
+{
+  if (!invoker)
+    return -1;
+
+  return ExecuteAsync(script, addon, arguments, false, -1, std::move(invoker));
+}
+
+int CScriptInvocationManager::ExecuteAsync(const std::string& script,
+                                           const ADDON::AddonPtr& addon,
+                                           const std::vector<std::string>& arguments,
+                                           bool reusable,
+                                           int pluginHandle,
+                                           std::unique_ptr<IPythonInvoker> invoker)
 {
   if (script.empty())
     return -1;
@@ -493,71 +428,41 @@ int CScriptInvocationManager::ExecuteAsync(
     return -1;
   }
 
-  auto invoker = GetLanguageInvoker(script, pluginHandle);
-  return ExecuteAsync(script, invoker, addon, arguments, reuseable, pluginHandle);
-}
-
-int CScriptInvocationManager::ExecuteAsync(
-    const std::string& script,
-    const std::shared_ptr<ILanguageInvoker>& languageInvoker,
-    const ADDON::AddonPtr& addon /* = ADDON::AddonPtr() */,
-    const std::vector<std::string>& arguments /* = std::vector<std::string>() */,
-    bool reuseable /* = false */,
-    int pluginHandle /* = -1 */)
-{
-  if (script.empty() || languageInvoker == nullptr)
-    return -1;
-
-  if (!CFileUtils::Exists(script, false))
-  {
-    CLog::Log(LOGERROR, "{} - Not executing non-existing script {}", __FUNCTION__, script);
-    // A run without a handle lets go of the kept thread it took for the run, as it does once the
-    // run is queued
-    if (pluginHandle < 0)
-    {
-      std::unique_lock lock(m_critSection);
-      for (ReusableThread& kept : m_reusableThreads)
-      {
-        if (kept.thread->GetInvoker() == languageInvoker)
-          kept.claimed = false;
-      }
-      m_released.notify_all();
-    }
-    return -1;
-  }
-
   std::unique_lock lock(m_critSection);
-  // Also for a run given an invoker of its own, such as a context menu item's, which didn't look for
-  // a kept thread
   ReleaseReusableThreads(script);
 
-  if (const auto reusable =
-          std::ranges::find_if(m_reusableThreads, [&languageInvoker](const ReusableThread& reusable)
-                               { return reusable.thread->GetInvoker() == languageInvoker; });
-      reusable != m_reusableThreads.end())
+  if (!invoker)
   {
-    if (addon != nullptr)
-      reusable->thread->SetAddon(addon);
+    if (!HasPythonInvoker(script))
+      return -1;
 
-    // After we leave the lock, the thread can be released -> copy!
-    auto invokerThread = reusable->thread;
-    lock.unlock();
-    invokerThread->Execute(script, arguments);
-
-    // No ReleasePluginHandle() follows a run without a handle. The thread isn't free again until
-    // the run ends.
-    if (pluginHandle < 0)
+    const auto kept =
+        std::ranges::find_if(m_reusableThreads,
+                             [&script, pluginHandle](const ReusableThread& reusable)
+                             {
+                               const bool available =
+                                   pluginHandle >= 0
+                                       ? reusable.claimed && reusable.pluginHandle == pluginHandle
+                                       : !reusable.claimed && reusable.affinity == 0;
+                               return available && !reusable.retired &&
+                                      reusable.thread->Reusable(script);
+                             });
+    if (kept != m_reusableThreads.end())
     {
-      lock.lock();
-      for (ReusableThread& kept : m_reusableThreads)
-      {
-        if (kept.thread == invokerThread)
-          kept.claimed = false;
-      }
-      m_released.notify_all();
+      CLog::Log(LOGDEBUG, "{} - Reusing Python worker {} for script {}", __FUNCTION__,
+                kept->thread->GetId(), script);
+      kept->thread->Execute(addon, arguments);
+      return kept->thread->GetId();
     }
 
-    return invokerThread->GetId();
+    if (m_testInvokerFactory)
+      invoker = m_testInvokerFactory();
+#ifdef HAS_PYTHON
+    else if (m_python)
+      invoker = std::make_unique<CAddonPythonInvoker>(m_python);
+#endif
+    if (!invoker)
+      return -1;
   }
 
   // A thread claimed with this handle that couldn't run the script again goes, so that no two
@@ -578,15 +483,12 @@ int CScriptInvocationManager::ExecuteAsync(
   // calls can come from several threads at once, keeps one, as each thread kept holds the add-on's
   // interpreter.
   const bool keep =
-      reuseable && pluginHandle >= 0 && m_reusableThreads.size() < MAX_REUSABLE_THREADS &&
+      reusable && pluginHandle >= 0 && m_reusableThreads.size() < MAX_REUSABLE_THREADS &&
       (addon == nullptr || addon->Type() != ADDON::AddonType::PLUGIN ||
        std::ranges::none_of(m_reusableThreads, [&script](const ReusableThread& reusable)
                             { return reusable.script == script; }));
-  auto invokerThread = std::make_shared<CLanguageInvokerThread>(languageInvoker, this, keep);
-  if (addon != nullptr)
-    invokerThread->SetAddon(addon);
-
-  invokerThread->SetId(m_nextId++);
+  auto invokerThread =
+      std::make_shared<CPythonScriptWorker>(std::move(invoker), *this, m_nextId++, script, keep);
   if (keep)
   {
     // Bound to the run's affinity, unless another thread is
@@ -602,44 +504,36 @@ int CScriptInvocationManager::ExecuteAsync(
                                  .claimedAt = std::chrono::steady_clock::now()});
   }
 
-  LanguageInvokerThread thread = {invokerThread, script, false};
+  RunningScript thread = {invokerThread, script, false};
   m_scripts.insert(std::make_pair(invokerThread->GetId(), thread));
   m_scriptPaths.insert(std::make_pair(script, invokerThread->GetId()));
-  lock.unlock();
-  invokerThread->Execute(script, arguments);
+  invokerThread->Execute(addon, arguments);
 
   return invokerThread->GetId();
 }
 
-int CScriptInvocationManager::ExecuteSync(
-    const std::string& script,
-    const ADDON::AddonPtr& addon /* = ADDON::AddonPtr() */,
-    const std::vector<std::string>& arguments /* = std::vector<std::string>() */,
-    uint32_t timeoutMs /* = 0 */,
-    bool waitShutdown /* = false */)
+int CScriptInvocationManager::ExecuteSync(const std::string& script,
+                                          const ADDON::AddonPtr& addon,
+                                          const std::vector<std::string>& arguments,
+                                          uint32_t timeoutMs,
+                                          bool waitShutdown)
 {
-  if (script.empty())
-    return -1;
-
-  if (!CFileUtils::Exists(script, false))
-  {
-    CLog::Log(LOGERROR, "{} - Not executing non-existing script {}", __FUNCTION__, script);
-    return -1;
-  }
-
-  auto invoker = GetLanguageInvoker(script);
-  return ExecuteSync(script, invoker, addon, arguments, timeoutMs, waitShutdown);
+  return WaitForScript(ExecuteAsync(script, addon, arguments), timeoutMs, waitShutdown);
 }
 
-int CScriptInvocationManager::ExecuteSync(
-    const std::string& script,
-    const std::shared_ptr<ILanguageInvoker>& languageInvoker,
-    const ADDON::AddonPtr& addon /* = ADDON::AddonPtr() */,
-    const std::vector<std::string>& arguments /* = std::vector<std::string>() */,
-    uint32_t timeoutMs /* = 0 */,
-    bool waitShutdown /* = false */)
+int CScriptInvocationManager::ExecuteSync(const std::string& script,
+                                          std::unique_ptr<IPythonInvoker> invoker,
+                                          const ADDON::AddonPtr& addon,
+                                          const std::vector<std::string>& arguments,
+                                          uint32_t timeoutMs,
+                                          bool waitShutdown)
 {
-  int scriptId = ExecuteAsync(script, languageInvoker, addon, arguments);
+  return WaitForScript(ExecuteAsync(script, std::move(invoker), addon, arguments), timeoutMs,
+                       waitShutdown);
+}
+
+int CScriptInvocationManager::WaitForScript(int scriptId, uint32_t timeoutMs, bool waitShutdown)
+{
   if (scriptId < 0)
     return -1;
 
@@ -660,10 +554,10 @@ bool CScriptInvocationManager::Stop(int scriptId, bool wait /* = false */)
   if (scriptId < 0)
     return false;
 
-  std::shared_ptr<CLanguageInvokerThread> invokerThread;
+  std::shared_ptr<CPythonScriptWorker> invokerThread;
   {
     std::unique_lock lock(m_critSection);
-    invokerThread = getInvokerThread(scriptId).thread;
+    invokerThread = GetRunningScript(scriptId).thread;
   }
   if (invokerThread == nullptr)
     return false;
@@ -692,9 +586,11 @@ void CScriptInvocationManager::StopRunningScripts(bool wait /* = false */)
 
 void CScriptInvocationManager::NotifyAllScriptsAborting()
 {
+#ifdef HAS_PYTHON
   std::unique_lock lock(m_critSection);
-  for (const auto& handler : m_invocationHandlers)
-    handler.second->NotifyScriptAborting(nullptr);
+  if (m_python)
+    m_python->NotifyScriptAborting(nullptr);
+#endif
 }
 
 bool CScriptInvocationManager::Stop(const std::string &scriptPath, bool wait /* = false */)
@@ -723,7 +619,7 @@ bool CScriptInvocationManager::Stop(const std::string &scriptPath, bool wait /* 
 bool CScriptInvocationManager::IsRunning(int scriptId) const
 {
   std::unique_lock lock(m_critSection);
-  LanguageInvokerThread invokerThread = getInvokerThread(scriptId);
+  RunningScript invokerThread = GetRunningScript(scriptId);
   if (invokerThread.thread == nullptr)
     return false;
 
@@ -767,14 +663,15 @@ void CScriptInvocationManager::OnExecutionDone(int scriptId)
   m_scriptDoneCv.notify_all();
 }
 
-CScriptInvocationManager::LanguageInvokerThread CScriptInvocationManager::getInvokerThread(int scriptId) const
+CScriptInvocationManager::RunningScript CScriptInvocationManager::GetRunningScript(
+    int scriptId) const
 {
   if (scriptId < 0)
-    return LanguageInvokerThread();
+    return RunningScript();
 
   const auto script = m_scripts.find(scriptId);
   if (script == m_scripts.end())
-    return LanguageInvokerThread();
+    return RunningScript();
 
   return script->second;
 }

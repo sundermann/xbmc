@@ -1,12 +1,11 @@
-set(SOURCES ILanguageInvoker.cpp
-            LanguageInvokerThread.cpp
+set(SOURCES IPythonInvoker.cpp
+            PythonScriptWorker.cpp
             RunningScriptObserver.cpp
             ScriptInvocationManager.cpp
             ScriptRunner.cpp)
 
-set(HEADERS ILanguageInvocationHandler.h
-            ILanguageInvoker.h
-            LanguageInvokerThread.h
+set(HEADERS IPythonInvoker.h
+            PythonScriptWorker.h
             RunningScriptsHandler.h
             RunningScriptObserver.h
             ScriptInvocationManager.h

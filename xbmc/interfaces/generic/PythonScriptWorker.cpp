@@ -6,36 +6,32 @@
  *  See LICENSES/README.md for more information.
  */
 
-#include "LanguageInvokerThread.h"
+#include "PythonScriptWorker.h"
 
 #include "ScriptInvocationManager.h"
 
 #include <utility>
 
-CLanguageInvokerThread::CLanguageInvokerThread(std::shared_ptr<ILanguageInvoker> invoker,
-                                               CScriptInvocationManager* invocationManager,
-                                               bool reuseable)
-  : ILanguageInvoker(NULL),
-    CThread("LanguageInvoker"),
+CPythonScriptWorker::CPythonScriptWorker(std::unique_ptr<IPythonInvoker> invoker,
+                                         CScriptInvocationManager& invocationManager,
+                                         int id,
+                                         std::string script,
+                                         bool reusable)
+  : CThread("PythonScript"),
     m_invoker(std::move(invoker)),
     m_invocationManager(invocationManager),
-    m_reusable(reuseable)
-{ }
+    m_script(std::move(script)),
+    m_reusable(reusable)
+{
+  m_invoker->SetId(id);
+}
 
-CLanguageInvokerThread::~CLanguageInvokerThread()
+CPythonScriptWorker::~CPythonScriptWorker()
 {
   Stop(true);
 }
 
-InvokerState CLanguageInvokerThread::GetState() const
-{
-  if (m_invoker == NULL)
-    return InvokerStateFailed;
-
-  return m_invoker->GetState();
-}
-
-void CLanguageInvokerThread::Release()
+void CPythonScriptWorker::Release()
 {
   {
     // Under the lock the thread waits with, so that it can't be told between looking and waiting
@@ -45,37 +41,29 @@ void CLanguageInvokerThread::Release()
   m_condition.notify_one();
 }
 
-bool CLanguageInvokerThread::execute(const std::string &script, const std::vector<std::string> &arguments)
+void CPythonScriptWorker::Execute(const ADDON::AddonPtr& addon,
+                                  const std::vector<std::string>& arguments)
 {
-  if (m_invoker == NULL || script.empty())
-    return false;
-
-  m_script = script;
-  m_args = arguments;
-
-  if (CThread::IsRunning())
   {
     std::unique_lock<std::mutex> lck(m_mutex);
-    m_restart = true;
-    m_condition.notify_one();
+    m_addon = addon;
+    m_args = arguments;
+    if (CThread::IsRunning())
+    {
+      m_restart = true;
+      m_condition.notify_one();
+      return;
+    }
   }
-  else
-    Create();
-
-  //Todo wait until running
-
-  return true;
+  Create();
 }
 
-bool CLanguageInvokerThread::stop(bool wait)
+bool CPythonScriptWorker::Stop(bool wait)
 {
   std::lock_guard stopLock(m_stopMutex);
   // A Python stop can pump messages that request another stop on this thread.
   if (m_stopping)
     return true;
-
-  if (m_invoker == NULL)
-    return false;
 
   if (!CThread::IsRunning())
     return false;
@@ -93,7 +81,6 @@ bool CLanguageInvokerThread::stop(bool wait)
   bool result = true;
   if (m_invoker->GetState() < InvokerStateExecutionDone)
   {
-    // stop the language-specific invoker
     result = m_invoker->Stop(wait);
   }
   // stop the thread
@@ -102,30 +89,20 @@ bool CLanguageInvokerThread::stop(bool wait)
   return result;
 }
 
-void CLanguageInvokerThread::OnStartup()
+void CPythonScriptWorker::Process()
 {
-  if (m_invoker == NULL)
-    return;
-
-  m_invoker->SetId(GetId());
-  if (m_addon != NULL)
-    m_invoker->SetAddon(m_addon);
-}
-
-void CLanguageInvokerThread::Process()
-{
-  if (m_invoker == NULL)
-    return;
-
   std::unique_lock<std::mutex> lckdl(m_mutex);
   do
   {
     // Here, as the next run starts, once the state of the last has been looked at below
     m_invoker->Reset();
+    if (m_addon)
+      m_invoker->SetAddon(m_addon);
+    auto args = std::move(m_args);
     m_restart = false;
     // Not held while the script runs, so that Release() doesn't wait for the run
     lckdl.unlock();
-    m_invoker->Execute(m_script, m_args);
+    m_invoker->Execute(m_script, args);
     lckdl.lock();
 
     if (m_invoker->GetState() != InvokerStateScriptDone)
@@ -136,20 +113,14 @@ void CLanguageInvokerThread::Process()
   } while (m_reusable && !m_bStop);
 }
 
-void CLanguageInvokerThread::OnExit()
+void CPythonScriptWorker::OnExit()
 {
-  if (m_invoker == NULL)
-    return;
-
   m_invoker->onExecutionDone();
-  m_invocationManager->OnExecutionDone(GetId());
+  m_invocationManager.OnExecutionDone(GetId());
 }
 
-void CLanguageInvokerThread::OnException()
+void CPythonScriptWorker::OnException()
 {
-  if (m_invoker == NULL)
-    return;
-
   m_invoker->onExecutionFailed();
-  m_invocationManager->OnExecutionDone(GetId());
+  m_invocationManager.OnExecutionDone(GetId());
 }

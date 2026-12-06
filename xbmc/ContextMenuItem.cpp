@@ -80,13 +80,11 @@ bool CContextMenuItem::Execute(const std::shared_ptr<CFileItem>& item) const
   if (!CServiceBroker::GetAddonMgr().GetAddon(m_addonId, addon, ADDON::OnlyEnabled::CHOICE_YES))
     return false;
 
-  bool reuseLanguageInvoker = false;
-  if (addon->ExtraInfo().contains("reuselanguageinvoker"))
-    reuseLanguageInvoker = addon->ExtraInfo().at("reuselanguageinvoker") == "true";
-
 #ifdef HAS_PYTHON
-  auto invoker = std::make_shared<CContextItemAddonInvoker>(&CServiceBroker::GetXBPython(), item);
-  return (CScriptInvocationManager::GetInstance().ExecuteAsync(m_library, invoker, addon, m_args, reuseLanguageInvoker) != -1);
+  return CScriptInvocationManager::GetInstance().ExecuteAsync(
+             m_library,
+             std::make_unique<CContextItemAddonInvoker>(&CServiceBroker::GetXBPython(), item),
+             addon, m_args) != -1;
 #else
   return false;
 #endif

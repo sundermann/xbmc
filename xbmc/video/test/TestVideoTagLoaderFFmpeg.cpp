@@ -17,8 +17,7 @@
 #include "filesystem/File.h"
 #include "filesystem/PluginDirectory.h"
 #include "filesystem/SpecialProtocol.h"
-#include "interfaces/generic/ILanguageInvocationHandler.h"
-#include "interfaces/generic/ILanguageInvoker.h"
+#include "interfaces/generic/IPythonInvoker.h"
 #include "interfaces/generic/ScriptInvocationManager.h"
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
@@ -69,14 +68,10 @@ struct SRuns
 
 //! Stands in for the python interpreter running a movie scraper, which recognises a url to
 //! imdb.invalid in an nfo, as the IMDb scraper recognises its own
-class CNfoUrlInvoker : public ILanguageInvoker
+class CNfoUrlInvoker : public IPythonInvoker
 {
 public:
-  CNfoUrlInvoker(ILanguageInvocationHandler* handler, SRuns& runs)
-    : ILanguageInvoker(handler),
-      m_runs(runs)
-  {
-  }
+  explicit CNfoUrlInvoker(SRuns& runs) : m_runs(runs) {}
 
 protected:
   bool execute(const std::string& script, const std::vector<std::string>& arguments) override
@@ -106,17 +101,6 @@ private:
   SRuns& m_runs;
 };
 
-class CNfoUrlHandler : public ILanguageInvocationHandler
-{
-public:
-  std::shared_ptr<ILanguageInvoker> CreateInvoker() override
-  {
-    return std::make_shared<CNfoUrlInvoker>(this, m_runs);
-  }
-
-  SRuns m_runs;
-};
-
 //! A png of one pixel
 constexpr uint8_t POSTER[]{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
                            0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -142,15 +126,15 @@ protected:
     XFILE::CFile::Delete(m_mkv);
     if (m_registered)
     {
-      std::unique_lock lock(m_handler.m_runs.lock);
+      std::unique_lock lock(m_runs.lock);
       const auto end{std::chrono::steady_clock::now() + 5s};
-      for (const int id : m_handler.m_runs.threads)
+      for (const int id : m_runs.threads)
       {
         while (Scripts().IsRunning(id) && std::chrono::steady_clock::now() < end)
           std::this_thread::sleep_for(1ms);
         EXPECT_FALSE(Scripts().IsRunning(id));
       }
-      Scripts().UnregisterLanguageInvocationHandler(&m_handler);
+      Scripts().SetInvokerFactoryForTesting({});
       CServiceBroker::GetAddonMgr().UnloadAddon(SCRAPER_ID);
     }
     XFILE::CDirectory::RemoveRecursive(m_scraper);
@@ -274,9 +258,10 @@ protected:
   //! python, which the tests don't have.
   ADDON::ScraperPtr Scraper()
   {
-    if (Scripts().HasLanguageInvoker("scraper.py"))
+    if (Scripts().HasPythonInvoker("scraper.py"))
       return {};
-    Scripts().RegisterLanguageInvocationHandler(&m_handler, ".py");
+    Scripts().SetInvokerFactoryForTesting([this]
+                                          { return std::make_unique<CNfoUrlInvoker>(m_runs); });
     m_registered = true;
 
     static_cast<void>(
@@ -310,7 +295,7 @@ protected:
   const std::string m_scraper{
       CSpecialProtocol::TranslatePath(std::string{"special://home/addons/"} + SCRAPER_ID + "/")};
   bool m_useTags{false};
-  CNfoUrlHandler m_handler;
+  SRuns m_runs;
   bool m_registered{false};
 };
 } // namespace

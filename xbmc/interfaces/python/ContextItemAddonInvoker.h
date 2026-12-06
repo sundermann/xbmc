@@ -18,8 +18,7 @@ typedef std::shared_ptr<CFileItem> CFileItemPtr;
 class CContextItemAddonInvoker : public CAddonPythonInvoker
 {
 public:
-  explicit CContextItemAddonInvoker(ILanguageInvocationHandler *invocationHandler,
-                                    const CFileItemPtr& item);
+  explicit CContextItemAddonInvoker(XBPython* python, const CFileItemPtr& item);
   ~CContextItemAddonInvoker() override;
 
 protected:

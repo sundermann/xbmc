@@ -84,16 +84,12 @@ static const std::string getListOfAddonClassesAsString(
   return message;
 }
 
-CPythonInvoker::CPythonInvoker(ILanguageInvocationHandler* invocationHandler)
-  : ILanguageInvoker(invocationHandler),
-    m_threadState(NULL)
+CPythonInvoker::CPythonInvoker(XBPython* python) : m_python(python), m_threadState(NULL)
 {
 }
 
 CPythonInvoker::~CPythonInvoker()
 {
-  // nothing to do for the default invoker used for registration with the
-  // CScriptInvocationManager
   if (GetId() < 0)
     return;
 
@@ -101,9 +97,9 @@ CPythonInvoker::~CPythonInvoker()
     CLog::Log(LOGDEBUG, "CPythonInvoker({}): waiting for python thread \"{}\" to stop", GetId(),
               (!m_sourceFile.empty() ? m_sourceFile : "unknown script"));
   Stop(true);
-  pulseGlobalEvent();
+  m_python->PulseGlobalEvent();
 
-  onExecutionFinalized();
+  m_python->OnScriptFinalized(this);
 }
 
 bool CPythonInvoker::Execute(
@@ -120,10 +116,11 @@ bool CPythonInvoker::Execute(
     return false;
   }
 
-  if (!onExecutionInitialized())
+  if (!m_python->OnScriptInitialized(this))
     return false;
 
-  return ILanguageInvoker::Execute(script, arguments);
+  m_python->OnScriptStarted(this);
+  return IPythonInvoker::Execute(script, arguments);
 }
 
 bool CPythonInvoker::execute(const std::string& script, const std::vector<std::string>& arguments)
@@ -162,8 +159,7 @@ bool CPythonInvoker::execute(const std::string& script, std::vector<std::wstring
   {
     if (!m_threadState)
     {
-      m_mainThreadState =
-          PyThreadState_New(CServiceBroker::GetXBPython().GetMainThreadState()->interp);
+      m_mainThreadState = PyThreadState_New(m_python->GetMainThreadState()->interp);
 
       if (m_mainThreadState == nullptr)
       {
@@ -473,7 +469,7 @@ bool CPythonInvoker::stop(bool abort)
 {
   std::unique_lock lock(m_critical);
   m_stop = true;
-  XBPython& python = CServiceBroker::GetXBPython();
+  XBPython& python = *m_python;
 
   if (!IsRunning() && !m_threadState)
     return false;
@@ -491,7 +487,7 @@ bool CPythonInvoker::stop(bool abort)
       {
         CLog::Log(LOGDEBUG, "CPythonInvoker({}, {}): trigger Monitor abort request", GetId(),
                   m_sourceFile);
-        AbortNotification();
+        m_python->NotifyScriptAborting(this);
         return false;
       };
       if (!python.RunWithGil(abortNotify))
@@ -569,7 +565,7 @@ bool CPythonInvoker::stop(bool abort)
       }
 
       // If a dialog entered its doModal(), we need to wake it to see the exception
-      pulseGlobalEvent();
+      m_python->PulseGlobalEvent();
 
       PyThreadState_Clear(ts);
       PyThreadState_DeleteCurrent();
@@ -658,7 +654,7 @@ void CPythonInvoker::onExecutionDone()
 
     setState(InvokerStateExecutionDone);
   }
-  ILanguageInvoker::onExecutionDone();
+  m_python->OnExecutionEnded(this);
 }
 
 void CPythonInvoker::onExecutionFailed()
@@ -672,7 +668,7 @@ void CPythonInvoker::onExecutionFailed()
   std::unique_lock lock(m_critical);
   m_threadState = NULL;
 
-  ILanguageInvoker::onExecutionFailed();
+  m_python->OnExecutionEnded(this);
 }
 
 void CPythonInvoker::onInitialization()

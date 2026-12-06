@@ -32,6 +32,7 @@ typedef struct HTTPPythonRequest
   CDateTime requestTime;
   CDateTime lastModifiedTime;
 
+  bool responseReady{false};
   HTTPResponseType responseType;
   int responseStatus;
   std::string responseContentType;

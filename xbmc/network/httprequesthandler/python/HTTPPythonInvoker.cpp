@@ -11,16 +11,14 @@
 #include "CompileInfo.h"
 #include "utils/StringUtils.h"
 
-CHTTPPythonInvoker::CHTTPPythonInvoker(ILanguageInvocationHandler* invocationHandler,
-                                       HTTPPythonRequest* request)
-  : CPythonInvoker(invocationHandler), m_request(request)
+#include <utility>
+
+CHTTPPythonInvoker::CHTTPPythonInvoker(XBPython* python, std::shared_ptr<HTTPPythonRequest> request)
+  : CPythonInvoker(python),
+    m_request(std::move(request))
 { }
 
-CHTTPPythonInvoker::~CHTTPPythonInvoker()
-{
-  delete m_request;
-  m_request = NULL;
-}
+CHTTPPythonInvoker::~CHTTPPythonInvoker() = default;
 
 void CHTTPPythonInvoker::onAbort()
 {

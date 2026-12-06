@@ -129,8 +129,9 @@ void getPythonString(std::string& buf,
 }
 } // namespace
 
-CHTTPPythonWsgiInvoker::CHTTPPythonWsgiInvoker(ILanguageInvocationHandler* invocationHandler, HTTPPythonRequest* request)
-  : CHTTPPythonInvoker(invocationHandler, request),
+CHTTPPythonWsgiInvoker::CHTTPPythonWsgiInvoker(XBPython* python,
+                                               std::shared_ptr<HTTPPythonRequest> request)
+  : CHTTPPythonInvoker(python, std::move(request)),
     m_wsgiResponse(NULL)
 {
 }
@@ -147,16 +148,15 @@ void CHTTPPythonWsgiInvoker::GlobalInitializeModules(void)
     CLog::Log(LOGWARNING, "CHTTPPythonWsgiInvoker(): unable to extend inittab");
 }
 
-HTTPPythonRequest* CHTTPPythonWsgiInvoker::GetRequest()
+void CHTTPPythonWsgiInvoker::onExecutionDone()
 {
-  if (m_request == NULL || m_wsgiResponse == NULL)
-    return NULL;
-
-  if (m_internalError)
-    return m_request;
-
-  m_wsgiResponse->Finalize(m_request);
-  return m_request;
+  CPythonInvoker::onExecutionDone();
+  if (m_request && m_wsgiResponse)
+  {
+    if (!m_internalError)
+      m_wsgiResponse->Finalize(m_request.get());
+    m_request->responseReady = true;
+  }
 }
 
 void CHTTPPythonWsgiInvoker::executeScript(FILE* fp, const std::string& script, PyObject* moduleDict)
@@ -237,7 +237,7 @@ void CHTTPPythonWsgiInvoker::executeScript(FILE* fp, const std::string& script, 
     pyStart_response = KodiSwig_wrapWsgiResponse(m_wsgiResponse, 0);
 
     // create the (CGI) environment dictionary
-    cgiEnvironment = createCgiEnvironment(m_request, m_addon);
+    cgiEnvironment = createCgiEnvironment(m_request.get(), m_addon);
     // and turn it into a python dictionary
     pyEnviron = PyDict_New();
     for (const auto& cgiEnv : cgiEnvironment)
@@ -248,7 +248,7 @@ void CHTTPPythonWsgiInvoker::executeScript(FILE* fp, const std::string& script, 
     }
 
     // add the WSGI-specific environment variables
-    addWsgiEnvironment(m_request, pyEnviron);
+    addWsgiEnvironment(m_request.get(), pyEnviron);
   }
   catch (const XBMCAddon::WrongTypeException& e)
   {

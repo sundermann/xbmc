@@ -409,7 +409,7 @@ void CApplicationPowerHandling::ActivateScreenSaver(bool forceType /*= false */)
                                                   ADDON::OnlyEnabled::CHOICE_YES))
   {
     std::string libPath = m_pythonScreenSaver->LibPath();
-    if (CScriptInvocationManager::GetInstance().HasLanguageInvoker(libPath))
+    if (CScriptInvocationManager::GetInstance().HasPythonInvoker(libPath))
     {
       CLog::Log(LOGDEBUG, "using python screensaver add-on {}", m_screensaverIdInUse);
 

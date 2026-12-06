@@ -88,8 +88,7 @@ const _inittab PythonModules[] =
 // clang-format on
 } // namespace
 
-CAddonPythonInvoker::CAddonPythonInvoker(ILanguageInvocationHandler *invocationHandler)
-  : CPythonInvoker(invocationHandler)
+CAddonPythonInvoker::CAddonPythonInvoker(XBPython* python) : CPythonInvoker(python)
 {
 }
 
