@@ -24,8 +24,7 @@
 #include "filesystem/PluginDirectory.h"
 #include "filesystem/SpecialProtocol.h"
 #include "interfaces/AnnouncementManager.h"
-#include "interfaces/generic/ILanguageInvocationHandler.h"
-#include "interfaces/generic/ILanguageInvoker.h"
+#include "interfaces/generic/IPythonInvoker.h"
 #include "interfaces/generic/ScriptInvocationManager.h"
 #include "jobs/JobManager.h"
 #include "language/LanguageLoader.h"
@@ -137,14 +136,10 @@ struct SRuns
  A page holding <error/> fails the call, as a site that doesn't answer does; so does asking for
  details or an episode guide that has no page.
  */
-class CSiteInvoker : public ILanguageInvoker
+class CSiteInvoker : public IPythonInvoker
 {
 public:
-  CSiteInvoker(ILanguageInvocationHandler* handler, SRuns& runs)
-    : ILanguageInvoker(handler),
-      m_runs(runs)
-  {
-  }
+  explicit CSiteInvoker(SRuns& runs) : m_runs(runs) {}
 
 protected:
   bool execute(const std::string& script, const std::vector<std::string>& arguments) override
@@ -272,17 +267,6 @@ private:
   }
 
   SRuns& m_runs;
-};
-
-class CSiteHandler : public ILanguageInvocationHandler
-{
-public:
-  std::shared_ptr<ILanguageInvoker> CreateInvoker() override
-  {
-    return std::make_shared<CSiteInvoker>(this, m_runs);
-  }
-
-  SRuns m_runs;
 };
 
 //! The test's database, named as CVideoDatabase::Open() names the one the settings give it
@@ -443,8 +427,8 @@ protected:
     {
       std::vector<int> threads;
       {
-        std::unique_lock lock(m_handler.m_runs.lock);
-        threads = m_handler.m_runs.threads;
+        std::unique_lock lock(m_runs.lock);
+        threads = m_runs.threads;
       }
       const auto end{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
       for (const int id : threads)
@@ -453,7 +437,7 @@ protected:
           std::this_thread::sleep_for(std::chrono::milliseconds{1});
         EXPECT_FALSE(Scripts().IsRunning(id));
       }
-      Scripts().UnregisterLanguageInvocationHandler(&m_handler);
+      Scripts().SetInvokerFactoryForTesting({});
     }
     for (const auto& [id, folder] : m_installedScrapers)
     {
@@ -607,9 +591,9 @@ protected:
   {
     if (!m_standIn)
     {
-      ASSERT_FALSE(Scripts().HasLanguageInvoker("scraper.py"))
-          << "python scripts are run by python";
-      Scripts().RegisterLanguageInvocationHandler(&m_handler, ".py");
+      ASSERT_FALSE(Scripts().HasPythonInvoker("scraper.py")) << "python scripts are run by python";
+      Scripts().SetInvokerFactoryForTesting([this]
+                                            { return std::make_unique<CSiteInvoker>(m_runs); });
       m_standIn = true;
     }
 
@@ -840,7 +824,7 @@ protected:
       CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_bVideoLibraryUseFastHash};
   const bool m_extractFlags{CServiceBroker::GetSettingsComponent()->GetSettings()->GetBool(
       CSettings::SETTING_MYVIDEOS_EXTRACTFLAGS)};
-  CSiteHandler m_handler;
+  SRuns m_runs;
   bool m_standIn{false};
   std::vector<std::pair<std::string, std::string>> m_installedScrapers;
   int m_similarVideoAction{-1};
@@ -2652,14 +2636,10 @@ struct SPythonRuns
 };
 
 //! Stands in for the python interpreter running the scraper, answering each call as the test says
-class CPythonScraperInvoker : public ILanguageInvoker
+class CPythonScraperInvoker : public IPythonInvoker
 {
 public:
-  CPythonScraperInvoker(ILanguageInvocationHandler* handler, SPythonRuns& runs)
-    : ILanguageInvoker(handler),
-      m_runs(runs)
-  {
-  }
+  explicit CPythonScraperInvoker(SPythonRuns& runs) : m_runs(runs) {}
 
 protected:
   bool execute(const std::string& script, const std::vector<std::string>& arguments) override
@@ -2685,17 +2665,6 @@ protected:
 
 private:
   SPythonRuns& m_runs;
-};
-
-class CPythonScraperHandler : public ILanguageInvocationHandler
-{
-public:
-  std::shared_ptr<ILanguageInvoker> CreateInvoker() override
-  {
-    return std::make_shared<CPythonScraperInvoker>(this, m_runs);
-  }
-
-  SPythonRuns m_runs;
 };
 
 /*!
@@ -2752,13 +2721,14 @@ protected:
   {
     TestVideoInfoScanner::SetUp();
     // Python itself isn't run by the tests, so its scripts can be run by the stand-in
-    if (Scripts().HasLanguageInvoker("scraper.py"))
+    if (Scripts().HasPythonInvoker("scraper.py"))
       GTEST_SKIP() << "python scripts are run by python";
     {
-      std::unique_lock lock(m_handler.m_runs.lock);
-      m_handler.m_runs.answer = AnswerAsAShowScraper;
+      std::unique_lock lock(m_runs.lock);
+      m_runs.answer = AnswerAsAShowScraper;
     }
-    Scripts().RegisterLanguageInvocationHandler(&m_handler, ".py");
+    Scripts().SetInvokerFactoryForTesting(
+        [this] { return std::make_unique<CPythonScraperInvoker>(m_runs); });
     m_registered = true;
 
     const std::string addons{CSpecialProtocol::TranslatePath("special://home/addons/")};
@@ -2801,8 +2771,8 @@ protected:
       static_cast<void>(Scripts().GetReusablePluginHandle("another.py"));
       std::vector<int> threads;
       {
-        std::unique_lock lock(m_handler.m_runs.lock);
-        threads = m_handler.m_runs.threads;
+        std::unique_lock lock(m_runs.lock);
+        threads = m_runs.threads;
       }
       const auto end{std::chrono::steady_clock::now() + std::chrono::seconds{5}};
       for (const int id : threads)
@@ -2811,7 +2781,7 @@ protected:
           std::this_thread::sleep_for(std::chrono::milliseconds{1});
         EXPECT_FALSE(Scripts().IsRunning(id));
       }
-      Scripts().UnregisterLanguageInvocationHandler(&m_handler);
+      Scripts().SetInvokerFactoryForTesting({});
       CServiceBroker::GetAddonMgr().UnloadAddon(PYTHON_SHOW_SCRAPER_ID);
       XFILE::CDirectory::RemoveRecursive(m_showScraper);
     }
@@ -2828,8 +2798,8 @@ protected:
   //! How many of the scraper's calls hold each of \p parts
   size_t Calls(const std::vector<std::string>& parts)
   {
-    std::unique_lock lock(m_handler.m_runs.lock);
-    return std::ranges::count_if(m_handler.m_runs.calls,
+    std::unique_lock lock(m_runs.lock);
+    return std::ranges::count_if(m_runs.calls,
                                  [&parts](const std::string& call)
                                  {
                                    return std::ranges::all_of(
@@ -2838,7 +2808,7 @@ protected:
                                  });
   }
 
-  CPythonScraperHandler m_handler;
+  SPythonRuns m_runs;
   bool m_registered{false};
   const bool m_extractThumb{Settings()->GetBool(CSettings::SETTING_MYVIDEOS_EXTRACTTHUMB)};
   std::string m_showScraper;

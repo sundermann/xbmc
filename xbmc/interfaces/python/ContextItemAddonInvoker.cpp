@@ -20,9 +20,9 @@
 // Host-side wrap helper compiled into the xbmcgui module
 extern "C" PyObject* KodiSwig_wrapListItem(XBMCAddon::xbmcgui::ListItem* obj, int owned);
 
-CContextItemAddonInvoker::CContextItemAddonInvoker(ILanguageInvocationHandler* invocationHandler,
-                                                   const CFileItemPtr& item)
-  : CAddonPythonInvoker(invocationHandler), m_item(std::make_shared<CFileItem>(*item.get()))
+CContextItemAddonInvoker::CContextItemAddonInvoker(XBPython* python, const CFileItemPtr& item)
+  : CAddonPythonInvoker(python),
+    m_item(std::make_shared<CFileItem>(*item.get()))
 {
 }
 

@@ -9,19 +9,20 @@
 #pragma once
 
 #include "addons/IAddon.h"
-#include "interfaces/generic/ILanguageInvoker.h"
 #include "threads/CriticalSection.h"
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
-#include <set>
 #include <string>
 #include <vector>
 
-class CLanguageInvokerThread;
+class CPythonScriptWorker;
+class IPythonInvoker;
+class XBPython;
 
 namespace ADDON
 {
@@ -36,18 +37,9 @@ public:
   void Process();
   void Uninitialize();
 
-  void RegisterLanguageInvocationHandler(ILanguageInvocationHandler *invocationHandler, const std::string &extension);
-  void RegisterLanguageInvocationHandler(ILanguageInvocationHandler *invocationHandler, const std::set<std::string> &extensions);
-  void UnregisterLanguageInvocationHandler(ILanguageInvocationHandler *invocationHandler);
-  bool HasLanguageInvoker(const std::string& script) const;
-
-  /*!
-   * \brief The invoker to run \p script with: that of the thread claimed with \p pluginHandle if it
-   * can run the script again, without a handle that of a free thread kept for the script, else a
-   * new one. A thread taken for a run without a handle is free again once its run ends.
-   */
-  std::shared_ptr<ILanguageInvoker> GetLanguageInvoker(const std::string& script,
-                                                       int pluginHandle = -1);
+  void SetPython(XBPython* python);
+  bool HasPythonInvoker(const std::string& script) const;
+  void SetInvokerFactoryForTesting(std::function<std::unique_ptr<IPythonInvoker>()> factory);
 
   /*!
    * \brief Claims a thread that has run \p script and waits to run it again, so that no other run
@@ -118,17 +110,15 @@ public:
   * \brief Executes the given script asynchronously in a separate thread.
   *
   * \param script Path to the script to be executed
-  * \param languageInvoker Language invoker to be used to execute the script
+  * \param invoker Python invoker to be used to execute the script
   * \param addon (Optional) Addon to which the script belongs
   * \param arguments (Optional) List of arguments passed to the script
   * \return -1 if an error occurred, otherwise the ID of the script
   */
   int ExecuteAsync(const std::string& script,
-                   const std::shared_ptr<ILanguageInvoker>& languageInvoker,
-                   const ADDON::AddonPtr& addon = ADDON::AddonPtr(),
-                   const std::vector<std::string>& arguments = std::vector<std::string>(),
-                   bool reuseable = false,
-                   int pluginHandle = -1);
+                   std::unique_ptr<IPythonInvoker> invoker,
+                   const ADDON::AddonPtr& addon,
+                   const std::vector<std::string>& arguments);
 
   /*!
   * \brief Executes the given script synchronously.
@@ -161,7 +151,7 @@ public:
   * script's execution to finish or not.
   *
   * \param script Path to the script to be executed
-  * \param languageInvoker Language invoker to be used to execute the script
+  * \param invoker Python invoker to be used to execute the script
   * \param addon (Optional) Addon to which the script belongs
   * \param arguments (Optional) List of arguments passed to the script
   * \param timeout (Optional) Timeout (in milliseconds) for the script's execution
@@ -169,7 +159,7 @@ public:
   * \return -1 if an error occurred, 0 if the script terminated or ETIMEDOUT if the given timeout expired
   */
   int ExecuteSync(const std::string& script,
-                  const std::shared_ptr<ILanguageInvoker>& languageInvoker,
+                  std::unique_ptr<IPythonInvoker> invoker,
                   const ADDON::AddonPtr& addon = ADDON::AddonPtr(),
                   const std::vector<std::string>& arguments = std::vector<std::string>(),
                   uint32_t timeoutMs = 0,
@@ -194,7 +184,7 @@ public:
   bool IsRunning(const std::string& scriptPath) const;
 
 protected:
-  friend class CLanguageInvokerThread;
+  friend class CPythonScriptWorker;
   friend class TestScriptInvocationManager;
 
   void OnExecutionDone(int scriptId);
@@ -205,21 +195,25 @@ private:
   CScriptInvocationManager const& operator=(CScriptInvocationManager const&) = delete;
   virtual ~CScriptInvocationManager();
 
-  struct LanguageInvokerThread
+  struct RunningScript
   {
-    std::shared_ptr<CLanguageInvokerThread> thread;
+    std::shared_ptr<CPythonScriptWorker> thread;
     std::string script;
     bool done;
   };
-  using LanguageInvokerThreadMap = std::map<int, LanguageInvokerThread>;
-  using LanguageInvocationHandlerMap = std::map<std::string, ILanguageInvocationHandler*>;
-
-  LanguageInvokerThread getInvokerThread(int scriptId) const;
+  RunningScript GetRunningScript(int scriptId) const;
+  int ExecuteAsync(const std::string& script,
+                   const ADDON::AddonPtr& addon,
+                   const std::vector<std::string>& arguments,
+                   bool reuseable,
+                   int pluginHandle,
+                   std::unique_ptr<IPythonInvoker> invoker);
+  int WaitForScript(int scriptId, uint32_t timeoutMs, bool waitShutdown);
 
   //! A thread kept to run its script again
   struct ReusableThread
   {
-    std::shared_ptr<CLanguageInvokerThread> thread;
+    std::shared_ptr<CPythonScriptWorker> thread;
     std::string script;
     //! The plugin handle it was first run with
     int pluginHandle;
@@ -253,8 +247,9 @@ private:
   static constexpr std::chrono::milliseconds SLOW_RUN{100};
   std::chrono::milliseconds m_slowRun{SLOW_RUN};
 
-  LanguageInvocationHandlerMap m_invocationHandlers;
-  LanguageInvokerThreadMap m_scripts;
+  XBPython* m_python{nullptr};
+  std::function<std::unique_ptr<IPythonInvoker>()> m_testInvokerFactory;
+  std::map<int, RunningScript> m_scripts;
 
   //! The most threads kept to run their script again. Runs alongside these have threads of their
   //! own, which end with them.

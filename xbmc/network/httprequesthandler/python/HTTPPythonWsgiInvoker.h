@@ -26,17 +26,15 @@ namespace XBMCAddon
 class CHTTPPythonWsgiInvoker : public CHTTPPythonInvoker
 {
 public:
-  CHTTPPythonWsgiInvoker(ILanguageInvocationHandler* invocationHandler, HTTPPythonRequest* request);
+  CHTTPPythonWsgiInvoker(XBPython* python, std::shared_ptr<HTTPPythonRequest> request);
   ~CHTTPPythonWsgiInvoker() override;
 
   static void GlobalInitializeModules(void);
 
-  // implementations of CHTTPPythonInvoker
-  HTTPPythonRequest* GetRequest() override;
-
 protected:
   // overrides of CPythonInvoker
   void executeScript(FILE* fp, const std::string& script, PyObject* moduleDict) override;
+  void onExecutionDone() override;
   const char* getInitializationScript() const override;
 
 private:

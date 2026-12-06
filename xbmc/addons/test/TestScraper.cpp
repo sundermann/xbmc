@@ -22,8 +22,7 @@
 #include "filesystem/File.h"
 #include "filesystem/PluginDirectory.h"
 #include "filesystem/SpecialProtocol.h"
-#include "interfaces/generic/ILanguageInvocationHandler.h"
-#include "interfaces/generic/ILanguageInvoker.h"
+#include "interfaces/generic/IPythonInvoker.h"
 #include "interfaces/generic/ScriptInvocationManager.h"
 #include "music/Album.h"
 #include "music/Artist.h"
@@ -107,14 +106,10 @@ struct SSearches
  \brief Stands in for the python interpreter running a scraper: a search finds nothing, or fails,
  ending its listing as unsuccessful. An artwork request reads a movie called 'Details'.
  */
-class CSearchingInvoker : public ILanguageInvoker
+class CSearchingInvoker : public IPythonInvoker
 {
 public:
-  CSearchingInvoker(ILanguageInvocationHandler* handler, SSearches& searches)
-    : ILanguageInvoker(handler),
-      m_searches(searches)
-  {
-  }
+  explicit CSearchingInvoker(SSearches& searches) : m_searches(searches) {}
 
 protected:
   bool execute(const std::string& script, const std::vector<std::string>& arguments) override
@@ -150,17 +145,6 @@ private:
   SSearches& m_searches;
 };
 
-class CSearchingHandler : public ILanguageInvocationHandler
-{
-public:
-  std::shared_ptr<ILanguageInvoker> CreateInvoker() override
-  {
-    return std::make_shared<CSearchingInvoker>(this, m_searches);
-  }
-
-  SSearches m_searches;
-};
-
 template<typename Condition>
 bool Eventually(Condition condition)
 {
@@ -181,9 +165,10 @@ protected:
   void SetUp() override
   {
     // Python itself isn't run by the tests, so its scripts can be run by the stand-in
-    if (Scripts().HasLanguageInvoker("scraper.py"))
+    if (Scripts().HasPythonInvoker("scraper.py"))
       GTEST_SKIP() << "python scripts are run by python";
-    Scripts().RegisterLanguageInvocationHandler(&m_handler, ".py");
+    Scripts().SetInvokerFactoryForTesting(
+        [this] { return std::make_unique<CSearchingInvoker>(m_searches); });
     m_registered = true;
 
     const std::string addons{CSpecialProtocol::TranslatePath("special://home/addons/")};
@@ -211,7 +196,7 @@ protected:
 
     for (const int id : Threads())
       EXPECT_TRUE(Eventually([id] { return !Scripts().IsRunning(id); }));
-    Scripts().UnregisterLanguageInvocationHandler(&m_handler);
+    Scripts().SetInvokerFactoryForTesting({});
 
     m_scraper.reset();
     CServiceBroker::GetAddonMgr().UnloadAddon(PYTHON_SCRAPER_ID);
@@ -230,27 +215,27 @@ protected:
   //! Makes the searches made of the scraper fail, or not
   void SearchesFail(bool fail)
   {
-    std::unique_lock lock(m_handler.m_searches.lock);
-    m_handler.m_searches.fail = fail;
+    std::unique_lock lock(m_searches.lock);
+    m_searches.fail = fail;
   }
 
   std::vector<int> Threads()
   {
-    std::unique_lock lock(m_handler.m_searches.lock);
-    return m_handler.m_searches.threads;
+    std::unique_lock lock(m_searches.lock);
+    return m_searches.threads;
   }
 
   //! The options each run of the scraper was given, as a plugin's url gives them
   std::vector<CURL> Options()
   {
-    std::unique_lock lock(m_handler.m_searches.lock);
+    std::unique_lock lock(m_searches.lock);
     std::vector<CURL> options;
-    for (const std::string& option : m_handler.m_searches.options)
+    for (const std::string& option : m_searches.options)
       options.emplace_back("plugin://" + std::string{PYTHON_SCRAPER_ID} + "/" + option);
     return options;
   }
 
-  CSearchingHandler m_handler;
+  SSearches m_searches;
   bool m_registered{false};
   std::string m_folder;
   ScraperPtr m_scraper;

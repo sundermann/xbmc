@@ -15,8 +15,7 @@
 #include <string>
 #include <vector>
 
-class CLanguageInvokerThread;
-class ILanguageInvocationHandler;
+class CPythonScriptWorker;
 
 typedef enum
 {
@@ -29,41 +28,33 @@ typedef enum
   InvokerStateFailed
 } InvokerState;
 
-class ILanguageInvoker
+class IPythonInvoker
 {
 public:
-  explicit ILanguageInvoker(ILanguageInvocationHandler *invocationHandler);
-  virtual ~ILanguageInvoker();
+  virtual ~IPythonInvoker() = default;
 
-  virtual bool Execute(const std::string &script, const std::vector<std::string> &arguments = std::vector<std::string>());
+  virtual bool Execute(const std::string& script,
+                       const std::vector<std::string>& arguments = std::vector<std::string>());
   virtual bool Stop(bool abort = false);
   virtual bool IsStopping() const;
 
   void SetId(int id) { m_id = id; }
   int GetId() const { return m_id; }
   const ADDON::AddonPtr& GetAddon() const { return m_addon; }
-  void SetAddon(const ADDON::AddonPtr &addon) { m_addon = addon; }
+  void SetAddon(const ADDON::AddonPtr& addon) { m_addon = addon; }
   InvokerState GetState() const { return m_state; }
   bool IsActive() const;
   bool IsRunning() const;
   void Reset() { m_state = InvokerStateUninitialized; }
 
 protected:
-  friend class CLanguageInvokerThread;
+  friend class CPythonScriptWorker;
 
-  /**
-   * Called to notify the script is aborting.
-   */
-  virtual void AbortNotification();
-
-  virtual bool execute(const std::string &script, const std::vector<std::string> &arguments) = 0;
+  virtual bool execute(const std::string& script, const std::vector<std::string>& arguments) = 0;
   virtual bool stop(bool abort) = 0;
 
-  virtual void pulseGlobalEvent();
-  virtual bool onExecutionInitialized();
-  virtual void onExecutionFailed();
-  virtual void onExecutionDone();
-  virtual void onExecutionFinalized();
+  virtual void onExecutionFailed() {}
+  virtual void onExecutionDone() {}
 
   void setState(InvokerState state);
 
@@ -73,5 +64,4 @@ private:
   int m_id = -1;
   //! Set by the thread running the script, and read by others as it runs
   std::atomic<InvokerState> m_state{InvokerStateUninitialized};
-  ILanguageInvocationHandler *m_invocationHandler;
 };

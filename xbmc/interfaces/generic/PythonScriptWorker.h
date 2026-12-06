@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "interfaces/generic/ILanguageInvoker.h"
+#include "interfaces/generic/IPythonInvoker.h"
 #include "threads/Thread.h"
 
 #include <atomic>
@@ -18,25 +18,29 @@
 
 class CScriptInvocationManager;
 
-class CLanguageInvokerThread : public ILanguageInvoker, protected CThread
+class CPythonScriptWorker : protected CThread
 {
 public:
-  CLanguageInvokerThread(std::shared_ptr<ILanguageInvoker> invoker,
-                         CScriptInvocationManager* invocationManager,
-                         bool reuseable);
-  ~CLanguageInvokerThread() override;
+  CPythonScriptWorker(std::unique_ptr<IPythonInvoker> invoker,
+                      CScriptInvocationManager& invocationManager,
+                      int id,
+                      std::string script,
+                      bool reuseable);
+  ~CPythonScriptWorker() override;
 
-  virtual InvokerState GetState() const;
+  int GetId() const { return m_invoker->GetId(); }
+  const ADDON::AddonPtr& GetAddon() const { return m_addon; }
+  InvokerState GetState() const { return m_invoker->GetState(); }
 
-  const std::string& GetScript() const { return m_script; }
-  std::shared_ptr<ILanguageInvoker> GetInvoker() const { return m_invoker; }
   bool Reuseable(const std::string& script) const
   {
     // Not while a run given to it is yet to start, as its last run's state is still to be reset
     return !m_bStop && !m_restart && m_reusable && GetState() == InvokerStateScriptDone &&
            m_script == script;
   };
-  virtual void Release();
+  void Release();
+  void Execute(const ADDON::AddonPtr& addon, const std::vector<std::string>& arguments);
+  bool Stop(bool wait);
   //! Whether a run given to it is yet to start
   bool RunPending() const { return m_restart; }
 
@@ -51,18 +55,15 @@ public:
   }
 
 protected:
-  bool execute(const std::string &script, const std::vector<std::string> &arguments) override;
-  bool stop(bool wait) override;
-
-  void OnStartup() override;
   void Process() override;
   void OnExit() override;
   void OnException() override;
 
 private:
-  std::shared_ptr<ILanguageInvoker> m_invoker;
-  CScriptInvocationManager *m_invocationManager;
-  std::string m_script;
+  const std::unique_ptr<IPythonInvoker> m_invoker;
+  CScriptInvocationManager& m_invocationManager;
+  const std::string m_script;
+  ADDON::AddonPtr m_addon;
   std::vector<std::string> m_args;
 
   std::mutex m_mutex;

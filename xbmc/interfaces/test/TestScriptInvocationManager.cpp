@@ -8,12 +8,12 @@
 
 #include "URL.h"
 #include "addons/Addon.h"
+#include "addons/AddonEvents.h"
 #include "addons/addoninfo/AddonInfo.h"
 #include "addons/addoninfo/AddonInfoBuilder.h"
 #include "addons/addoninfo/AddonType.h"
 #include "filesystem/File.h"
-#include "interfaces/generic/ILanguageInvocationHandler.h"
-#include "interfaces/generic/ILanguageInvoker.h"
+#include "interfaces/generic/IPythonInvoker.h"
 #include "interfaces/generic/RunningScriptsHandler.h"
 #include "interfaces/generic/ScriptInvocationManager.h"
 #include "interfaces/generic/ScriptRunner.h"
@@ -63,14 +63,10 @@ struct SRuns
 };
 
 //! Runs a script by waiting until it may finish
-class CWaitingInvoker : public ILanguageInvoker
+class CWaitingInvoker : public IPythonInvoker
 {
 public:
-  CWaitingInvoker(ILanguageInvocationHandler* handler, SRuns& runs)
-    : ILanguageInvoker(handler),
-      m_runs(runs)
-  {
-  }
+  explicit CWaitingInvoker(SRuns& runs) : m_runs(runs) {}
 
 protected:
   bool execute(const std::string& script, const std::vector<std::string>& arguments) override
@@ -103,17 +99,6 @@ protected:
 private:
   SRuns& m_runs;
   bool m_stopped{false};
-};
-
-class CWaitingHandler : public ILanguageInvocationHandler
-{
-public:
-  std::shared_ptr<ILanguageInvoker> CreateInvoker() override
-  {
-    return std::make_shared<CWaitingInvoker>(this, m_runs);
-  }
-
-  SRuns m_runs;
 };
 
 //! Runs a script as CPluginDirectory does, and is told the end of its run by its handle
@@ -178,10 +163,11 @@ class TestScriptInvocationManager : public testing::Test
 protected:
   void SetUp() override
   {
-    m_file = XBMC_CREATETEMPFILE(".waiting");
+    m_file = XBMC_CREATETEMPFILE(".py");
     ASSERT_NE(nullptr, m_file);
     m_script = XBMC_TEMPFILEPATH(m_file);
-    Manager().RegisterLanguageInvocationHandler(&m_handler, ".waiting");
+    Manager().SetInvokerFactoryForTesting([this]
+                                          { return std::make_unique<CWaitingInvoker>(m_runs); });
   }
 
   void TearDown() override
@@ -189,8 +175,8 @@ protected:
     Finish();
     // With the runs started as a plugin is run
     {
-      std::unique_lock lock(m_handler.m_runs.lock);
-      m_started.insert(m_started.end(), m_handler.m_runs.ids.begin(), m_handler.m_runs.ids.end());
+      std::unique_lock lock(m_runs.lock);
+      m_started.insert(m_started.end(), m_runs.ids.begin(), m_runs.ids.end());
     }
     // Not waiting in Stop(), which holds the manager's lock that an ending thread takes
     for (const int id : m_started)
@@ -201,7 +187,7 @@ protected:
     // the places of kept threads in the tests after it
     for (const int handle : m_handles)
       Manager().ReleasePluginHandle(handle);
-    Manager().UnregisterLanguageInvocationHandler(&m_handler);
+    Manager().SetInvokerFactoryForTesting({});
     XBMC_DELETETEMPFILE(m_file);
     if (m_otherFile != nullptr)
       XBMC_DELETETEMPFILE(m_otherFile);
@@ -222,7 +208,7 @@ protected:
   std::string OtherScript()
   {
     if (m_otherFile == nullptr)
-      m_otherFile = XBMC_CREATETEMPFILE(".waiting");
+      m_otherFile = XBMC_CREATETEMPFILE(".py");
     return m_otherFile != nullptr ? XBMC_TEMPFILEPATH(m_otherFile) : "";
   }
 
@@ -253,9 +239,8 @@ protected:
   template<typename Condition>
   bool WaitForRuns(Condition condition)
   {
-    std::unique_lock lock(m_handler.m_runs.lock);
-    return m_handler.m_runs.changed.wait_for(lock, TIMEOUT, [this, &condition]
-                                             { return condition(m_handler.m_runs); });
+    std::unique_lock lock(m_runs.lock);
+    return m_runs.changed.wait_for(lock, TIMEOUT, [this, &condition] { return condition(m_runs); });
   }
 
   bool RunningAtOnce(int count)
@@ -267,10 +252,10 @@ protected:
   bool Finish(int started = 0)
   {
     {
-      std::unique_lock lock(m_handler.m_runs.lock);
-      m_handler.m_runs.finish = true;
+      std::unique_lock lock(m_runs.lock);
+      m_runs.finish = true;
     }
-    m_handler.m_runs.changed.notify_all();
+    m_runs.changed.notify_all();
     return WaitForRuns([started](const SRuns& runs)
                        { return runs.started >= started && runs.running == 0; });
   }
@@ -284,11 +269,11 @@ protected:
     }
     ASSERT_TRUE(Finish(1));
     Manager().ReleasePluginHandle(handle);
-    std::unique_lock lock(m_handler.m_runs.lock);
-    m_handler.m_runs.finish = false;
+    std::unique_lock lock(m_runs.lock);
+    m_runs.finish = false;
   }
 
-  CWaitingHandler m_handler;
+  SRuns m_runs;
   XFILE::CFile* m_file{nullptr};
   std::string m_script;
   XFILE::CFile* m_otherFile{nullptr};
@@ -315,6 +300,28 @@ TEST_F(TestScriptInvocationManager, AFinishedRunsThreadRunsTheScriptAgainWithIts
   Manager().ReleasePluginHandle(1001);
 }
 
+TEST_F(TestScriptInvocationManager, UpdatingADependencyRetiresAClaimedWorker)
+{
+  ADDON::CAddonInfoBuilderFromDB info;
+  info.SetId("metadata.test");
+  const ADDON::CAddonVersion version{"1.0.0"};
+  info.SetDependencies({{"script.module.test", version, version, false}});
+  const auto addon = std::make_shared<ADDON::CAddon>(info.get(), ADDON::AddonType::SCRAPER_MOVIES);
+  int handle{1001};
+  const int id = Start(handle, addon);
+  ASSERT_GE(id, 0);
+  ASSERT_TRUE(Finish(1));
+  Manager().ReleasePluginHandle(handle);
+  ASSERT_EQ(Manager().GetReusablePluginHandle(m_script), handle);
+
+  Manager().OnAddonEvent(ADDON::AddonEvents::ReInstalled("script.module.test"));
+  const int next = Manager().ExecuteAsync(m_script, addon, {}, true, handle);
+  m_started.push_back(next);
+  EXPECT_GE(next, 0);
+  EXPECT_NE(next, id);
+  ASSERT_TRUE(Finish(2));
+}
+
 // A run without a plugin handle, such as a plugin's action, runs on the thread kept for the script,
 // which is free again once the run ends
 TEST_F(TestScriptInvocationManager, ARunWithoutAHandleRunsOnAKeptThread)
@@ -324,8 +331,8 @@ TEST_F(TestScriptInvocationManager, ARunWithoutAHandleRunsOnAKeptThread)
   ASSERT_TRUE(Finish(1));
   Manager().ReleasePluginHandle(handle);
   {
-    std::unique_lock lock(m_handler.m_runs.lock);
-    m_handler.m_runs.finish = false;
+    std::unique_lock lock(m_runs.lock);
+    m_runs.finish = false;
   }
 
   const int again{Manager().ExecuteAsync(m_script, nullptr, {}, true, -1)};
@@ -338,22 +345,21 @@ TEST_F(TestScriptInvocationManager, ARunWithoutAHandleRunsOnAKeptThread)
   Manager().ReleasePluginHandle(1001);
 }
 
-// A run without a handle that took a kept thread, but whose script is gone by the time the run would
-// be queued, lets the thread go
 TEST_F(TestScriptInvocationManager, ARunWithoutAHandleThatIsNotQueuedLetsItsThreadGo)
 {
   int handle{1001};
-  Start(handle);
+  const int kept = Start(handle);
   ASSERT_TRUE(Finish(1));
   Manager().ReleasePluginHandle(handle);
 
-  // As ExecuteAsync() takes the thread, and then finds the script gone as it queues the run
-  const std::shared_ptr<ILanguageInvoker> taken{Manager().GetLanguageInvoker(m_script)};
-  ASSERT_NE(nullptr, taken);
-  EXPECT_EQ(-1, Manager().ExecuteAsync(m_script + ".gone", taken, nullptr, {}, true, -1));
+  m_file->Close();
+  ASSERT_TRUE(XFILE::CFile::Delete(m_script));
+  EXPECT_EQ(-1, Manager().ExecuteAsync(m_script));
+  ASSERT_TRUE(m_file->OpenForWrite(m_script));
+  m_file->Close();
 
-  // The next run without a handle is given the thread
-  EXPECT_EQ(taken, Manager().GetLanguageInvoker(m_script));
+  EXPECT_EQ(kept, Manager().ExecuteAsync(m_script));
+  ASSERT_TRUE(Finish(2));
 }
 
 // A plugin other than a scraper keeps the thread of one run, however many run at once
@@ -423,9 +429,9 @@ TEST_F(TestScriptInvocationManager, AScriptsKeptThreadsAreKnownByItsPathOnceARun
 
   EXPECT_TRUE(Manager().IsRunning(m_script));
   EXPECT_TRUE(Manager().Stop(m_script));
-  std::unique_lock lock(m_handler.m_runs.lock);
+  std::unique_lock lock(m_runs.lock);
   EXPECT_EQ(std::set<int>(ids.begin(), ids.end()),
-            std::set<int>(m_handler.m_runs.stopped.begin(), m_handler.m_runs.stopped.end()));
+            std::set<int>(m_runs.stopped.begin(), m_runs.stopped.end()));
 }
 
 // Each run of a script running at once is stopped, not only one
@@ -437,8 +443,8 @@ TEST_F(TestScriptInvocationManager, StoppingTheRunningScriptsStopsEachRunOfAScri
   ASSERT_TRUE(RunningAtOnce(2));
 
   Manager().StopRunningScripts();
-  std::unique_lock lock(m_handler.m_runs.lock);
-  EXPECT_EQ(ids, std::set<int>(m_handler.m_runs.stopped.begin(), m_handler.m_runs.stopped.end()));
+  std::unique_lock lock(m_runs.lock);
+  EXPECT_EQ(ids, std::set<int>(m_runs.stopped.begin(), m_runs.stopped.end()));
 }
 
 TEST_F(TestScriptInvocationManager, AThreadKeptForAScriptIsLetGoWhenAnotherIsRun)
@@ -448,7 +454,7 @@ TEST_F(TestScriptInvocationManager, AThreadKeptForAScriptIsLetGoWhenAnotherIsRun
   ASSERT_TRUE(Finish(1));
   Manager().ReleasePluginHandle(handle);
 
-  EXPECT_EQ(-1, Manager().GetReusablePluginHandle(m_script + ".other.waiting"));
+  EXPECT_EQ(-1, Manager().GetReusablePluginHandle(m_script + ".other.py"));
   EXPECT_TRUE(Eventually([id] { return !Manager().IsRunning(id); }));
   EXPECT_EQ(-1, Manager().GetReusablePluginHandle(m_script));
 }
@@ -463,12 +469,12 @@ TEST_F(TestScriptInvocationManager, ARunWithoutAHandleLetsGoOfAThreadKeptForAnot
   m_started.push_back(otherId);
   m_handles.push_back(1002);
   int handle{1001};
-  Start(handle);
+  const int kept = Start(handle);
   ASSERT_TRUE(Finish(2));
   Manager().ReleasePluginHandle(1001);
   Manager().ReleasePluginHandle(1002);
 
-  EXPECT_NE(nullptr, Manager().GetLanguageInvoker(m_script));
+  EXPECT_EQ(kept, Manager().ExecuteAsync(m_script));
   EXPECT_TRUE(Eventually([otherId] { return !Manager().IsRunning(otherId); }));
 }
 
@@ -483,7 +489,8 @@ TEST_F(TestScriptInvocationManager, ARunGivenItsOwnInvokerLetsGoOfAThreadKeptFor
 
   const std::string other{OtherScript()};
   ASSERT_FALSE(other.empty());
-  const int otherId{Manager().ExecuteAsync(other, m_handler.CreateInvoker(), nullptr, {}, false)};
+  const int otherId{
+      Manager().ExecuteAsync(other, std::make_unique<CWaitingInvoker>(m_runs), nullptr, {})};
   m_started.push_back(otherId);
   EXPECT_NE(-1, otherId);
   EXPECT_TRUE(Eventually([id] { return !Manager().IsRunning(id); }));
@@ -538,7 +545,7 @@ TEST_F(TestScriptInvocationManager, AThreadBoundToAnAffinityIsKeptWhenAnotherScr
   LeaveIdleThread(*affinity, 1001);
   const int id{m_started.back()};
 
-  EXPECT_EQ(-1, Manager().GetReusablePluginHandle(m_script + ".other.waiting"));
+  EXPECT_EQ(-1, Manager().GetReusablePluginHandle(m_script + ".other.py"));
   {
     const Affinity::CScope scope{*affinity};
     EXPECT_EQ(1001, Manager().GetReusablePluginHandle(m_script));
@@ -547,7 +554,7 @@ TEST_F(TestScriptInvocationManager, AThreadBoundToAnAffinityIsKeptWhenAnotherScr
 
   // Once the affinity goes, it is let go of as any other
   affinity.reset();
-  EXPECT_EQ(-1, Manager().GetReusablePluginHandle(m_script + ".other.waiting"));
+  EXPECT_EQ(-1, Manager().GetReusablePluginHandle(m_script + ".other.py"));
   EXPECT_TRUE(Eventually([id] { return !Manager().IsRunning(id); }));
 }
 
@@ -685,7 +692,7 @@ TEST_F(TestScriptInvocationManager, ARunWaitsForItsThreadWhileAnotherAffinityHas
 // What it then returns reaches neither the caller nor a run started meanwhile.
 TEST_F(TestScriptInvocationManager, AStoppedCallerStopsWaitingForItsRun)
 {
-  m_handler.m_runs.ended = &CPluginRun::End;
+  m_runs.ended = &CPluginRun::End;
   const ADDON::AddonPtr scraper{Scraper()};
   std::atomic<bool> stop{false};
   CPluginRun abandoned;
@@ -718,10 +725,10 @@ TEST_F(TestScriptInvocationManager, AStoppedCallerStopsWaitingForItsRun)
   EXPECT_TRUE(meanwhileRun.get());
   EXPECT_EQ(1, meanwhile.Ends());
   EXPECT_EQ(1, after.Ends());
-  std::unique_lock lock(m_handler.m_runs.lock);
-  ASSERT_EQ(3u, m_handler.m_runs.ids.size());
-  EXPECT_NE(m_handler.m_runs.ids[0], m_handler.m_runs.ids[1]);
-  EXPECT_EQ(m_handler.m_runs.ids[0], m_handler.m_runs.ids[2]);
+  std::unique_lock lock(m_runs.lock);
+  ASSERT_EQ(3u, m_runs.ids.size());
+  EXPECT_NE(m_runs.ids[0], m_runs.ids[1]);
+  EXPECT_EQ(m_runs.ids[0], m_runs.ids[2]);
 }
 
 // A caller that stops while its cancelled run is given time to end stops waiting for it as well,
@@ -746,8 +753,8 @@ TEST_F(TestScriptInvocationManager, AStoppedCallerStopsWaitingForItsCancelledRun
   // A wait that stopped the run did so before it returned
   int stops{0};
   {
-    std::unique_lock lock(m_handler.m_runs.lock);
-    stops = m_handler.m_runs.stops;
+    std::unique_lock lock(m_runs.lock);
+    stops = m_runs.stops;
   }
   ASSERT_TRUE(Finish(1));
   ASSERT_EQ(std::future_status::ready, cancelledRun.wait_for(TIMEOUT));
@@ -800,6 +807,6 @@ TEST_F(TestScriptInvocationManager, AStoppedCallerStopsWaitingForItsThread)
   EXPECT_TRUE(stoppedWaiting);
   EXPECT_FALSE(waitingRun.get());
   // The run left idle and the slow one, and none for the stopped caller
-  std::unique_lock lock(m_handler.m_runs.lock);
-  EXPECT_EQ(2, m_handler.m_runs.started);
+  std::unique_lock lock(m_runs.lock);
+  EXPECT_EQ(2, m_runs.started);
 }
