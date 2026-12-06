@@ -1,7 +1,7 @@
 set(SOURCES AddonPythonInvoker.cpp
             CallbackHandler.cpp
             ContextItemAddonInvoker.cpp
-            LanguageHook.cpp
+            InterpreterContext.cpp
             PythonInvoker.cpp
             PythonToCppException.cpp
             XBPython.cpp
@@ -10,7 +10,7 @@ set(SOURCES AddonPythonInvoker.cpp
 set(HEADERS AddonPythonInvoker.h
             CallbackHandler.h
             ContextItemAddonInvoker.h
-            LanguageHook.h
+            InterpreterContext.h
             PyContext.h
             PythonInvoker.h
             PythonToCppException.h

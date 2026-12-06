@@ -10,7 +10,7 @@
 #ifdef XBMC_ADDON_DEBUG_MEMORY
 #include "utils/log.h"
 #endif
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "AddonUtils.h"
 
 using namespace XBMCAddonUtils;
@@ -37,17 +37,12 @@ namespace XBMCAddon
     isDeleted = false;
 #endif
 
-    // check to see if we have a language hook that was prepared for this instantiation
-    languageHook = LanguageHook::GetLanguageHook();
-    if (languageHook != NULL)
+    languageHook = InterpreterContext::GetCurrent();
+    if (languageHook)
     {
       languageHook->Acquire();
-
-      // here we assume the language hook was set for the single instantiation of
-      //  this AddonClass (actually - its subclass - but whatever). So we
-      //  will now reset the Tls. This avoids issues if the constructor of the
-      //  subclass throws an exception.
-      LanguageHook::ClearLanguageHook();
+      // Only the proxy being constructed inherits the interpreter context.
+      InterpreterContext::SetCurrent(nullptr);
     }
   }
 

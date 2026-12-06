@@ -11,7 +11,7 @@
 #include "AddonClass.h"
 #include "CallbackFunction.h"
 #include "CallbackHandler.h"
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 
 namespace XBMCAddon
 {
@@ -29,7 +29,7 @@ namespace XBMCAddon
 
     inline AddonCallback() : handler(NULL)
     {
-      // if there is a LanguageHook, it should be set already.
+      // if there is a InterpreterContext, it should be set already.
       if (languageHook != NULL)
         setHandler(languageHook->GetCallbackHandler());
     }

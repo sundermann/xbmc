@@ -41,7 +41,7 @@
 
 namespace XBMCAddon
 {
-  class LanguageHook;
+  class InterpreterContext;
 
   /**
    * This class is the superclass for all reference counted classes in the api.
@@ -67,7 +67,7 @@ namespace XBMCAddon
 #endif
 
   protected:
-    LanguageHook* languageHook;
+    InterpreterContext* languageHook;
 
     /**
      * This method is meant to be called from the destructor of the
@@ -89,7 +89,7 @@ namespace XBMCAddon
     virtual ~AddonClass();
 
     inline const char* GetClassname() const { return typeid(*this).name(); }
-    inline LanguageHook* GetLanguageHook() { return languageHook; }
+    inline InterpreterContext* GetInterpreterContext() { return languageHook; }
 
     /**
      * This method should be called while holding a Synchronize

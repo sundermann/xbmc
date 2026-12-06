@@ -8,7 +8,7 @@
 #include "Dialog.h"
 
 #include "FileItemList.h"
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "ListItem.h"
 #include "ModuleXbmcgui.h"
 #include "ServiceBroker.h"

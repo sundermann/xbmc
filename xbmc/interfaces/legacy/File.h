@@ -10,7 +10,7 @@
 
 #include "AddonClass.h"
 #include "AddonString.h"
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "commons/Buffer.h"
 #include "filesystem/File.h"
 
@@ -316,9 +316,7 @@ namespace XBMCAddon
       inline void close() { DelayedCallGuard dg(languageHook); file->Close(); }
 #endif
 
-#ifndef SWIG
       inline const XFILE::CFile* getFile() const { return file; }
-#endif
 
     };
     //@}

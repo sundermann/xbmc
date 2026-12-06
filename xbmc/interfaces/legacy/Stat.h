@@ -9,7 +9,7 @@
 #pragma once
 
 #include "AddonClass.h"
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "filesystem/File.h"
 
 namespace XBMCAddon

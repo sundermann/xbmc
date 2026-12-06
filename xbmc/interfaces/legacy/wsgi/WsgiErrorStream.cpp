@@ -50,7 +50,6 @@ namespace XBMCAddon
       write(msg);
     }
 
-#ifndef SWIG
     void WsgiErrorStream::SetRequest(HTTPPythonRequest* request)
     {
       if (m_request != NULL)
@@ -58,6 +57,5 @@ namespace XBMCAddon
 
       m_request = request;
     }
-#endif
   }
 }
