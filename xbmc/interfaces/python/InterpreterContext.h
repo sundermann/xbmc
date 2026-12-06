@@ -9,57 +9,44 @@
 #pragma once
 
 #include "interfaces/legacy/AddonClass.h"
+#include "interfaces/legacy/CallbackFunction.h"
 #include "threads/Event.h"
 
+#include <cstdint>
+#include <deque>
+#include <map>
 #include <mutex>
 #include <set>
 
-using PyInterpreterState = struct _is;
-
-class IPlayerCallback;
 class XBPython;
 
 namespace XBMCAddon
 {
-class CallbackHandler;
-namespace xbmc
-{
-class Monitor;
-}
-
 class InterpreterContext : public AddonClass
 {
 public:
-  explicit InterpreterContext(PyInterpreterState* interpreter, XBPython* python = nullptr)
-    : m_interp(interpreter),
-      m_python(python)
-  {
-  }
+  explicit InterpreterContext(XBPython* python = nullptr) : m_python(python) {}
   ~InterpreterContext() override;
 
   void DelayedCallOpen();
   void DelayedCallClose();
   void MakePendingCalls();
-  CallbackHandler* GetCallbackHandler();
+  void QueueCallback(Callback* callback, uint64_t threadId);
+  void ClearCallbacks(bool close = false);
 
   String GetAddonId();
   String GetAddonVersion();
   long GetInvokerId();
 
-  void RegisterPlayerCallback(IPlayerCallback* player);
-  void UnregisterPlayerCallback(IPlayerCallback* player);
-  void RegisterMonitorCallback(xbmc::Monitor* monitor);
-  void UnregisterMonitorCallback(xbmc::Monitor* monitor);
   bool WaitForEvent(CEvent& event, unsigned int milliseconds);
 
-  static AddonClass::Ref<InterpreterContext> GetIfExists(PyInterpreterState* interpreter);
-  static bool IsAddonClassInstanceRegistered(AddonClass* object);
+  static AddonClass::Ref<InterpreterContext> Get();
+  static uint64_t CurrentThreadId();
   static InterpreterContext* GetCurrent();
   static InterpreterContext* SetCurrent(InterpreterContext* context);
 
   void RegisterAddonClassInstance(AddonClass* object);
   void UnregisterAddonClassInstance(AddonClass* object);
-  bool HasRegisteredAddonClassInstance(AddonClass* object);
   bool HasRegisteredAddonClasses()
   {
     std::unique_lock lock(*this);
@@ -69,13 +56,15 @@ public:
   // The caller must hold the context lock while using the returned set.
   const std::set<AddonClass*>& GetRegisteredAddonClasses() const { return m_currentObjects; }
 
-  void UnregisterMe();
-  void RegisterMe();
+  void Publish();
 
 private:
-  PyInterpreterState* m_interp;
-  XBPython* m_python;
+  using CallbackQueues = std::map<uint64_t, std::deque<AddonClass::Ref<Callback>>>;
+
+  XBPython* const m_python;
   std::set<AddonClass*> m_currentObjects;
+  CallbackQueues m_callbacks;
+  bool m_acceptCallbacks{true};
 };
 
 class DelayedCallGuard

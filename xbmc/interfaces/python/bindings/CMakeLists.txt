@@ -7,7 +7,8 @@ FetchContent_Declare(pybind11
                      SOURCE_SUBDIR include)
 FetchContent_MakeAvailable(pybind11)
 
-set(SOURCES Xbmc.cpp
+set(SOURCES Interpreter.cpp
+            Xbmc.cpp
             Xbmcaddon.cpp
             Xbmcdrm.cpp
             Xbmcgui.cpp

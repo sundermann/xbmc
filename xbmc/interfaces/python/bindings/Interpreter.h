@@ -1,0 +1,33 @@
+/*
+ *  Copyright (C) 2026 Team Kodi
+ *  This file is part of Kodi - https://kodi.tv
+ *
+ *  SPDX-License-Identifier: GPL-2.0-or-later
+ *  See LICENSES/README.md for more information.
+ */
+
+#pragma once
+
+#include <functional>
+#include <memory>
+
+using PyThreadState = struct _ts;
+
+namespace KODI::PYTHON
+{
+class Interpreter
+{
+public:
+  Interpreter();
+  ~Interpreter();
+
+  PyThreadState* GetThreadState() const;
+  void Run(const std::function<void()>& function);
+
+private:
+  struct State;
+  const std::unique_ptr<State> m_state;
+};
+
+void FinalizeRuntime();
+} // namespace KODI::PYTHON

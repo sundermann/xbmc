@@ -8,15 +8,19 @@
 
 #include "InterpreterContext.h"
 
-#include "CallbackHandler.h"
 #include "PyContext.h"
+#include "ServiceBroker.h"
 #include "XBPython.h"
+#include "interfaces/legacy/AddonCallback.h"
 #include "interfaces/legacy/AddonUtils.h"
+#include "interfaces/legacy/Monitor.h"
+#include "interfaces/legacy/Player.h"
 #include "utils/log.h"
 
+#include <algorithm>
 #include <chrono>
-#include <map>
 #include <mutex>
+#include <stdexcept>
 #include <utility>
 
 #include <Python.h>
@@ -25,8 +29,10 @@ namespace XBMCAddon
 {
 static thread_local InterpreterContext* currentContext;
 
-static CCriticalSection hooksMutex;
-static std::map<PyInterpreterState*, AddonClass::Ref<InterpreterContext>> hooks;
+namespace
+{
+constexpr char CONTEXT_KEY[] = "kodi.interpreter.context";
+}
 
 InterpreterContext* InterpreterContext::GetCurrent()
 {
@@ -46,8 +52,59 @@ InterpreterContext::~InterpreterContext()
 
 void InterpreterContext::MakePendingCalls()
 {
-  XBMC_TRACE;
-  Python::PythonCallbackHandler::makePendingCalls(PyThreadState_Get());
+  const auto threadId = CurrentThreadId();
+  while (true)
+  {
+    AddonClass::Ref<Callback> callback;
+    {
+      std::unique_lock lock(*this);
+      const auto queue = m_callbacks.find(threadId);
+      if (queue == m_callbacks.end())
+        return;
+
+      if (m_currentObjects.contains(queue->second.front()->getObject()))
+        callback = queue->second.front();
+      queue->second.pop_front();
+      if (queue->second.empty())
+        m_callbacks.erase(queue);
+    }
+
+    if (!callback)
+      continue;
+
+    // Unregistration of Python wrappers also requires this interpreter's GIL.
+    try
+    {
+      callback->executeCallback();
+    }
+    catch (XbmcCommons::Exception& e)
+    {
+      e.LogThrowMessage();
+    }
+    catch (...)
+    {
+      CLog::Log(LOGERROR, "Unknown exception while executing an add-on callback");
+    }
+  }
+}
+
+void InterpreterContext::QueueCallback(Callback* callback, uint64_t threadId)
+{
+  const AddonClass::Ref<Callback> pending(callback);
+  std::unique_lock lock(*this);
+  if (m_acceptCallbacks && m_currentObjects.contains(callback->getObject()))
+    m_callbacks[threadId].push_back(pending);
+}
+
+void InterpreterContext::ClearCallbacks(bool close)
+{
+  CallbackQueues callbacks;
+  {
+    std::unique_lock lock(*this);
+    if (close)
+      m_acceptCallbacks = false;
+    callbacks.swap(m_callbacks);
+  }
 }
 
 void InterpreterContext::DelayedCallOpen()
@@ -62,69 +119,38 @@ void InterpreterContext::DelayedCallClose()
   Python::PyGILLock::acquireGil();
 }
 
-void InterpreterContext::RegisterMe()
+uint64_t InterpreterContext::CurrentThreadId()
 {
-  XBMC_TRACE;
-  std::unique_lock lock(hooksMutex);
-  hooks[m_interp] = AddonClass::Ref<InterpreterContext>(this);
+  return PyThreadState_GetID(PyThreadState_Get());
 }
 
-void InterpreterContext::UnregisterMe()
+void InterpreterContext::Publish()
 {
-  XBMC_TRACE;
-  std::unique_lock lock(hooksMutex);
-  hooks.erase(m_interp);
+  PyObject* const dict =
+      PyInterpreterState_GetDict(PyThreadState_GetInterpreter(PyThreadState_Get()));
+  PyObject* const capsule = PyCapsule_New(
+      this, CONTEXT_KEY, [](PyObject* object)
+      { static_cast<InterpreterContext*>(PyCapsule_GetPointer(object, CONTEXT_KEY))->Release(); });
+  if (!capsule)
+    throw std::runtime_error("Could not create the Kodi interpreter context");
+  Acquire();
+  const int result = PyDict_SetItemString(dict, CONTEXT_KEY, capsule);
+  Py_DECREF(capsule);
+  if (result < 0)
+    throw std::runtime_error("Could not publish the Kodi interpreter context");
 }
 
-static AddonClass::Ref<InterpreterContext> g_languageHook;
-
-// Ok ... we're going to get it even if it doesn't exist. If it doesn't exist then
-// we're going to assume we're not in control of the interpreter. This (apparently)
-// can be the case. E.g. Libspotify manages to call into a script using a ctypes
-// extension but under the control of an Interpreter we know nothing about. In
-// cases like this we're going to use a global interpreter
-AddonClass::Ref<InterpreterContext> InterpreterContext::GetIfExists(PyInterpreterState* interp)
+AddonClass::Ref<InterpreterContext> InterpreterContext::Get()
 {
-  XBMC_TRACE;
-  std::unique_lock lock(hooksMutex);
-  std::map<PyInterpreterState*, AddonClass::Ref<InterpreterContext>>::iterator iter =
-      hooks.find(interp);
-  if (iter != hooks.end())
-    return iter->second;
+  PyObject* const dict =
+      PyInterpreterState_GetDict(PyThreadState_GetInterpreter(PyThreadState_Get()));
+  if (PyObject* const capsule = PyDict_GetItemString(dict, CONTEXT_KEY))
+    return static_cast<InterpreterContext*>(PyCapsule_GetPointer(capsule, CONTEXT_KEY));
 
-  // if we got here then we need to use the global one.
-  if (g_languageHook.isNull())
-    g_languageHook = new InterpreterContext(nullptr);
-
-  return g_languageHook;
-}
-
-bool InterpreterContext::IsAddonClassInstanceRegistered(AddonClass* obj)
-{
-  for (const auto& iter : hooks)
-  {
-    if (iter.second->HasRegisteredAddonClassInstance(obj))
-      return true;
-  }
-  return false;
-}
-
-/**
- * Python::PythonCallbackHandler expects to be instantiated PER AddonClass instance
- *  that is to be used as a callback. This is why this cannot be instantiated
- *  once.
- *
- * There is an expectation that this method is called from the Python thread
- *  that instantiated an AddonClass that has the potential for a callback.
- *
- * See RetardedAsyncCallbackHandler for more details.
- * See Python::PythonCallbackHandler for more details
- * See Python::PythonCallbackHandler::Python::PythonCallbackHandler for more details
- */
-XBMCAddon::CallbackHandler* InterpreterContext::GetCallbackHandler()
-{
-  XBMC_TRACE;
-  return new Python::PythonCallbackHandler();
+  auto* python = CServiceBroker::IsAddonInterfaceUp() ? &CServiceBroker::GetXBPython() : nullptr;
+  AddonClass::Ref<InterpreterContext> context(new InterpreterContext(python));
+  context->Publish();
+  return context;
 }
 
 String InterpreterContext::GetAddonId()
@@ -189,31 +215,6 @@ long InterpreterContext::GetInvokerId()
   return -1;
 }
 
-void InterpreterContext::RegisterPlayerCallback(IPlayerCallback* player)
-{
-  XBMC_TRACE;
-  if (m_python)
-    m_python->RegisterPythonPlayerCallBack(player);
-}
-void InterpreterContext::UnregisterPlayerCallback(IPlayerCallback* player)
-{
-  XBMC_TRACE;
-  if (m_python)
-    m_python->UnregisterPythonPlayerCallBack(player);
-}
-void InterpreterContext::RegisterMonitorCallback(XBMCAddon::xbmc::Monitor* monitor)
-{
-  XBMC_TRACE;
-  if (m_python)
-    m_python->RegisterPythonMonitorCallBack(monitor);
-}
-void InterpreterContext::UnregisterMonitorCallback(XBMCAddon::xbmc::Monitor* monitor)
-{
-  XBMC_TRACE;
-  if (m_python)
-    m_python->UnregisterPythonMonitorCallBack(monitor);
-}
-
 bool InterpreterContext::WaitForEvent(CEvent& hEvent, unsigned int milliseconds)
 {
   XBMC_TRACE;
@@ -221,26 +222,43 @@ bool InterpreterContext::WaitForEvent(CEvent& hEvent, unsigned int milliseconds)
                   : hEvent.Wait(std::chrono::milliseconds(milliseconds));
 }
 
-void InterpreterContext::RegisterAddonClassInstance(AddonClass* obj)
+void InterpreterContext::RegisterAddonClassInstance(AddonClass* object)
 {
-  XBMC_TRACE;
-  std::unique_lock l(*this);
-  if (m_currentObjects.insert(obj).second)
-    obj->Acquire();
+  {
+    std::unique_lock lock(*this);
+    if (!m_currentObjects.insert(object).second)
+      return;
+  }
+  if (m_python)
+  {
+    if (auto* monitor = dynamic_cast<xbmc::Monitor*>(object))
+      m_python->RegisterPythonMonitorCallBack(monitor);
+    if (auto* player = dynamic_cast<xbmc::Player*>(object))
+      m_python->RegisterPythonPlayerCallBack(player);
+  }
 }
 
-void InterpreterContext::UnregisterAddonClassInstance(AddonClass* obj)
+void InterpreterContext::UnregisterAddonClassInstance(AddonClass* object)
 {
-  XBMC_TRACE;
-  std::unique_lock l(*this);
-  if (m_currentObjects.erase(obj) > 0)
-    obj->Release();
-}
+  if (m_python)
+  {
+    if (auto* monitor = dynamic_cast<xbmc::Monitor*>(object))
+      m_python->UnregisterPythonMonitorCallBack(monitor);
+    if (auto* player = dynamic_cast<xbmc::Player*>(object))
+      m_python->UnregisterPythonPlayerCallBack(player);
+  }
+  std::unique_lock lock(*this);
+  m_currentObjects.erase(object);
+  if (const auto* target = dynamic_cast<AddonCallback*>(object))
+  {
+    const auto queue = m_callbacks.find(target->GetCallbackThread());
+    if (queue == m_callbacks.end())
+      return;
 
-bool InterpreterContext::HasRegisteredAddonClassInstance(AddonClass* obj)
-{
-  XBMC_TRACE;
-  std::unique_lock l(*this);
-  return m_currentObjects.contains(obj);
+    std::erase_if(queue->second,
+                  [object](const auto& callback) { return callback->getObject() == object; });
+    if (queue->second.empty())
+      m_callbacks.erase(queue);
+  }
 }
 } // namespace XBMCAddon

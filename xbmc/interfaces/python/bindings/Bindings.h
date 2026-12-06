@@ -35,8 +35,7 @@ namespace py = pybind11;
 
 struct BindingCall
 {
-  XBMCAddon::SetInterpreterContextGuard guard{
-      XBMCAddon::InterpreterContext::GetIfExists(PyThreadState_Get()->interp).get()};
+  XBMCAddon::SetInterpreterContextGuard guard{XBMCAddon::InterpreterContext::Get().get()};
 };
 
 inline constexpr py::call_guard<BindingCall> WITH_CONTEXT;
@@ -49,27 +48,23 @@ public:
   {
     if (value)
     {
+      const auto context = XBMCAddon::InterpreterContext::Get();
       value->Acquire();
-      m_value = std::shared_ptr<T>(value, &Release);
-      XBMCAddon::InterpreterContext::GetIfExists(PyThreadState_Get()->interp)
-          ->RegisterAddonClassInstance(value);
+      m_value = std::shared_ptr<T>(value,
+                                   [context](T* object)
+                                   {
+                                     context->UnregisterAddonClassInstance(object);
+                                     if constexpr (std::is_base_of_v<XBMCAddon::xbmcgui::Window, T>)
+                                       object->dispose();
+                                     object->Release();
+                                   });
+      context->RegisterAddonClassInstance(value);
     }
   }
 
   T* get() const { return m_value.get(); }
 
 private:
-  static void Release(T* value)
-  {
-    if (!value)
-      return;
-    XBMCAddon::InterpreterContext::GetIfExists(PyThreadState_Get()->interp)
-        ->UnregisterAddonClassInstance(value);
-    if constexpr (std::is_base_of_v<XBMCAddon::xbmcgui::Window, T>)
-      value->dispose();
-    value->Release();
-  }
-
   std::shared_ptr<T> m_value;
 };
 } // namespace KODI::PYTHON

@@ -1574,6 +1574,8 @@ bool CApplication::Cleanup()
 {
   try
   {
+    CScriptInvocationManager::GetInstance().Uninitialize();
+
     ResetCurrentItem();
     StopPlaying();
 
@@ -1592,11 +1594,6 @@ bool CApplication::Cleanup()
     CServiceBroker::UnregisterTextureCache();
 
     CServiceBroker::UnregisterCaptureService();
-
-    // stop all remaining scripts; must be done after skin has been unloaded,
-    // not before some windows still need it when deinitializing during skin
-    // unloading
-    CScriptInvocationManager::GetInstance().Uninitialize();
 
     const auto appPower = GetComponent<CApplicationPowerHandling>();
     appPower->m_globalScreensaverInhibitor.Release();
@@ -1695,6 +1692,9 @@ bool CApplication::Cleanup()
 
 bool CApplication::Stop(int exitCode)
 {
+  if (m_bStop)
+    return false;
+
 #if defined(TARGET_ANDROID)
   // Note: On Android, the app must be stopped asynchronously, once Android has
   // signalled that the app shall be destroyed. See android_main() implementation.
@@ -1742,13 +1742,13 @@ bool CApplication::Stop(int exitCode)
   {
     m_frameMoveGuard.unlock();
 
+    auto& scripts = CScriptInvocationManager::GetInstance();
+    scripts.BeginShutdown();
+#ifdef HAS_PYTHON
+    CServiceBroker::GetXBPython().DeferAbortUntilQuit();
+#endif
     CServiceBroker::GetAnnouncementManager()->Announce(
         ANNOUNCEMENT::SystemEvent{ANNOUNCEMENT::EVENT::SYSTEM::Quit{exitCode}});
-
-    // Abort any active screensaver
-    GetComponent<CApplicationPowerHandling>()->WakeUpScreenSaverAndDPMS();
-
-    g_alarmClock.StopThread();
 
     CLog::Log(LOGINFO, "Storing total System Uptime");
     g_sysinfo.SetTotalUptime(g_sysinfo.GetTotalUptime() + (int)(CTimeUtils::GetFrameTime() / 60000));
@@ -1774,6 +1774,21 @@ bool CApplication::Stop(int exitCode)
     }
 
     m_bStop = true;
+    CServiceBroker::GetServiceAddons().Stop();
+    scripts.Uninitialize(
+        [exitCode]
+        {
+          if (exitCode == EXITCODE_POWERDOWN)
+            CServiceBroker::GetPowerManager().Powerdown();
+          else if (exitCode == EXITCODE_REBOOT)
+            CServiceBroker::GetPowerManager().Reboot();
+        });
+
+    // Abort any active screensaver
+    GetComponent<CApplicationPowerHandling>()->WakeUpScreenSaverAndDPMS();
+
+    g_alarmClock.StopThread();
+
     // Add this here to keep the same ordering behaviour for now
     // Needs cleaning up
     CServiceBroker::GetAppMessenger()->Stop();
@@ -1810,14 +1825,6 @@ bool CApplication::Stop(int exitCode)
 #if defined(TARGET_POSIX) && defined(HAS_FILESYSTEM_SMB)
     smb.Deinit();
 #endif
-
-    CScriptInvocationManager::GetInstance().NotifyAllScriptsAborting();
-
-    // Stop services before unloading Python
-    CServiceBroker::GetServiceAddons().Stop();
-
-    // Stop any other python scripts that may be looping waiting for monitor.abortRequested()
-    CScriptInvocationManager::GetInstance().StopRunningScripts();
 
     // unregister action listeners
     const auto appListener = GetComponent<CApplicationActionListeners>();

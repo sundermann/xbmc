@@ -677,14 +677,14 @@ namespace XBMCAddon
     void Window::doModal()
     {
       XBMC_TRACE;
-      if (!existingWindow)
+      if (!existingWindow && !g_application.IsStopping())
       {
         bModal = true;
 
         if(iWindowId != ACTIVE_WINDOW)
           show();
 
-        while (bModal && !g_application.m_bStop)
+        while (bModal && !g_application.IsStopping())
         {
           languageHook->MakePendingCalls(); // MakePendingCalls
 
@@ -696,15 +696,14 @@ namespace XBMCAddon
               stillWaiting = WaitForActionEvent(100) ? false : true;
             }
 
-            // If application has quit, close the window
-            if (bModal && g_application.m_bStop)
-            {
-              CLog::Log(LOGDEBUG, "PYTHON: Application quit inside doModal(), closing window");
-              close();
-            }
-
             languageHook->MakePendingCalls();
-          } while (stillWaiting);
+          } while (stillWaiting && bModal && !g_application.IsStopping());
+        }
+
+        if (bModal && g_application.IsStopping())
+        {
+          CLog::Log(LOGDEBUG, "PYTHON: Application quit inside doModal(), closing window");
+          close();
         }
       }
     }

@@ -1,5 +1,4 @@
 set(SOURCES AddonPythonInvoker.cpp
-            CallbackHandler.cpp
             ContextItemAddonInvoker.cpp
             InterpreterContext.cpp
             PythonInvoker.cpp
@@ -8,7 +7,6 @@ set(SOURCES AddonPythonInvoker.cpp
             PyContext.cpp)
 
 set(HEADERS AddonPythonInvoker.h
-            CallbackHandler.h
             ContextItemAddonInvoker.h
             InterpreterContext.h
             PyContext.h

@@ -19,6 +19,7 @@
 #include "input/actions/Action.h"
 #include "input/actions/ActionIDs.h"
 #include "interfaces/python/AddonPythonInvoker.h"
+#include "interfaces/python/bindings/Interpreter.h"
 #include "test/TestUtils.h"
 
 #ifdef HAS_WEB_INTERFACE
@@ -72,6 +73,12 @@ protected:
 
   static bool s_pythonUp;
   static bool s_mainImportOk;
+
+  static void TearDownTestSuite()
+  {
+    if (s_pythonUp)
+      KODI::PYTHON::FinalizeRuntime();
+  }
 };
 
 bool TestPythonBindings::s_pythonUp = false;

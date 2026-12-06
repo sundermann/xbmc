@@ -35,7 +35,8 @@ public:
   static CScriptInvocationManager& GetInstance();
 
   void Process();
-  void Uninitialize();
+  void BeginShutdown();
+  void Uninitialize(const std::function<void()>& onTimeout = {});
 
   void SetPython(XBPython* python);
   bool HasPythonInvoker(const std::string& script) const;
@@ -173,13 +174,6 @@ public:
   */
   void StopRunningScripts(bool wait = false);
 
-  /*!
-   *\brief Tell all running scripts that they are about to be stopped
-   *\note Stopping a script waits until it has finished. Notifying all
-   *      scripts beforehand lets them shut down in parallel.
-   */
-  void NotifyAllScriptsAborting();
-
   bool IsRunning(int scriptId) const;
   bool IsRunning(const std::string& scriptPath) const;
 
@@ -199,6 +193,7 @@ private:
   {
     std::shared_ptr<CPythonScriptWorker> thread;
     std::string script;
+    std::string addonId;
     bool done;
   };
   RunningScript GetRunningScript(int scriptId) const;
@@ -248,6 +243,7 @@ private:
   std::chrono::milliseconds m_slowRun{SLOW_RUN};
 
   XBPython* m_python{nullptr};
+  bool m_accepting{true};
   std::function<std::unique_ptr<IPythonInvoker>()> m_testInvokerFactory;
   std::map<int, RunningScript> m_scripts;
 
