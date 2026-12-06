@@ -53,7 +53,7 @@ namespace XBMCAddon
     class ListItem : public AddonClass
     {
     public:
-#if !defined SWIG && !defined DOXYGEN_SHOULD_SKIP_THIS
+#ifndef DOXYGEN_SHOULD_SKIP_THIS
       CFileItemPtr item;
       bool m_offscreen;
 #endif
@@ -105,7 +105,7 @@ namespace XBMCAddon
              bool offscreen = false);
 #endif
 
-#if !defined SWIG && !defined DOXYGEN_SHOULD_SKIP_THIS
+#ifndef DOXYGEN_SHOULD_SKIP_THIS
       inline explicit ListItem(CFileItemPtr pitem) : item(std::move(pitem)), m_offscreen(false) {}
 
       static inline AddonClass::Ref<ListItem> fromString(const String& str)

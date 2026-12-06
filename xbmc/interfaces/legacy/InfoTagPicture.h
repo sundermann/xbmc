@@ -48,10 +48,8 @@ private:
   bool owned;
 
 public:
-#ifndef SWIG
   explicit InfoTagPicture(const CPictureInfoTag* tag);
   explicit InfoTagPicture(CPictureInfoTag* tag, bool offscreen = false);
-#endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
   ///
@@ -169,11 +167,9 @@ public:
   void setDateTimeTaken(const String& datetimetaken);
 #endif
 
-#ifndef SWIG
   static void setResolutionRaw(CPictureInfoTag* infoTag, const String& resolution);
   static void setResolutionRaw(CPictureInfoTag* infoTag, int width, int height);
   static void setDateTimeTakenRaw(CPictureInfoTag* infoTag, String datetimetaken);
-#endif
 };
 
 } // namespace xbmc

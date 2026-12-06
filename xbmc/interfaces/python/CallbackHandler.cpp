@@ -8,7 +8,7 @@
 
 #include "CallbackHandler.h"
 
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 
 namespace XBMCAddon
 {
@@ -37,8 +37,8 @@ namespace XBMCAddon
       if (objectThreadState == state)
       {
         // make sure the interpreter is still active.
-        AddonClass::Ref<XBMCAddon::Python::PythonLanguageHook> lh(XBMCAddon::Python::PythonLanguageHook::GetIfExists(state->interp));
-        if (lh.isNotNull() && lh->HasRegisteredAddonClassInstance(obj) && lh.get() == obj->GetLanguageHook())
+        AddonClass::Ref<XBMCAddon::InterpreterContext> lh(XBMCAddon::InterpreterContext::GetIfExists(state->interp));
+        if (lh.isNotNull() && lh->HasRegisteredAddonClassInstance(obj) && lh.get() == obj->GetInterpreterContext())
           return true;
       }
       return false;
@@ -59,7 +59,7 @@ namespace XBMCAddon
 
       // we also want to remove the callback if the language hook no longer exists.
       //   this is a belt-and-suspenders cleanup mechanism
-      return ! XBMCAddon::Python::PythonLanguageHook::IsAddonClassInstanceRegistered(obj);
+      return ! XBMCAddon::InterpreterContext::IsAddonClassInstanceRegistered(obj);
     }
   }
 }

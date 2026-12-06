@@ -10,7 +10,7 @@
 
 #include "FileItem.h"
 #include "FileItemList.h"
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "URL.h"
 #include "Util.h"
 #include "filesystem/Directory.h"

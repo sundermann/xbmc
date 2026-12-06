@@ -54,7 +54,6 @@ namespace XBMCAddon
       WindowDialog();
       ~WindowDialog() override;
 
-#ifndef SWIG
       bool OnMessage(CGUIMessage& message) override;
       bool OnAction(const CAction& action) override;
       void OnDeinitWindow(int nextWindowID) override;
@@ -81,7 +80,6 @@ namespace XBMCAddon
         XBMC_TRACE;
         WindowDialogMixin::close();
       }
-#endif
     };
     ///@}
   }

@@ -31,13 +31,11 @@ namespace XBMCAddon
     public:
       virtual ~WindowDialogMixin() = default;
 
-      SWIGHIDDENVIRTUAL void show();
-      SWIGHIDDENVIRTUAL void close();
+      virtual void show();
+      virtual void close();
 
-#ifndef SWIG
-      SWIGHIDDENVIRTUAL bool IsDialogRunning() const;
-      SWIGHIDDENVIRTUAL bool OnAction(const CAction &action);
-#endif
+      virtual bool IsDialogRunning() const;
+      virtual bool OnAction(const CAction &action);
     };
   }
 }

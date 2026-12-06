@@ -6,11 +6,13 @@
  *  See LICENSES/README.md for more information.
  */
 
-// python.h should always be included first before any other includes
+// clang-format off
 #include <Python.h>
+// clang-format on
 
 #include "ServiceBroker.h"
 #include "filesystem/SpecialProtocol.h"
+#include "guilib/GUIControlGroup.h"
 #include "guilib/GUIWindowManager.h"
 #include "guilib/WindowIDs.h"
 #include "guilib/test/TestGUIStubs.h"
@@ -64,7 +66,6 @@ protected:
 
     // a failed init leaves no usable interpreter; the tests skip rather than run in that process state
     s_pythonUp = !PyStatus_Exception(status);
-    // first import must run in the main interpreter: the binding types are created once per process and the main interpreter is the one never destroyed
     if (s_pythonUp)
     {
       ASSERT_EQ(PyDict_GetItemString(PyEval_GetBuiltins(), "__debug__"), Py_True);
@@ -75,7 +76,6 @@ protected:
     }
   }
 
-  // no TearDownTestSuite: Py_Finalize would destroy the process-wide binding types
   static bool s_pythonUp;
   static bool s_mainImportOk;
 };
@@ -88,6 +88,61 @@ TEST_F(TestPythonBindings, ImportModules)
   if (!s_pythonUp)
     GTEST_SKIP() << "python runtime not initialized";
   EXPECT_TRUE(s_mainImportOk);
+}
+
+TEST_F(TestPythonBindings, ModuleMetadata)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+from xml.etree import ElementTree
+
+manifest = xbmcvfs.translatePath('special://xbmc/addons/xbmc.python/addon.xml')
+api_version = ElementTree.parse(manifest).getroot().attrib['version']
+
+for name in ('xbmc', 'xbmcgui', 'xbmcplugin', 'xbmcaddon', 'xbmcvfs', 'xbmcdrm', 'xbmcwsgi'):
+    if name not in globals():
+        continue  # WSGI is optional
+    module = globals()[name]
+    assert module.__author__ == 'Team Kodi <http://kodi.tv>'
+    assert isinstance(module.__date__, str) and module.__date__
+    assert module.__version__ == api_version
+    assert module.__credits__ == 'Team Kodi'
+    assert module.__platform__ == 'ALL'
+)py"));
+}
+
+TEST_F(TestPythonBindings, ControlsAreHashableAndReturnNotImplementedForUnrelatedTypes)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+control = xbmcgui.ControlLabel(0, 0, 1, 1, 'label')
+assert {control: 'handler'}[control] == 'handler'
+assert control in {control}
+assert control.__eq__(None) is NotImplemented
+assert control.__lt__(None) is NotImplemented
+assert control.__gt__(None) is NotImplemented
+assert not (control == None)
+)py"));
+}
+
+TEST_F(TestPythonBindings, ActionsHashLikeTheirIds)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+action = xbmcgui.Action()
+assert {action: 'handler'}[xbmcgui.Action()] == 'handler'
+assert action in {action.getId()}
+)py"));
+}
+
+TEST_F(TestPythonBindings, PlainInstancesAcceptAttributes)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+item = xbmcgui.ListItem(offscreen=True)
+item.foo = 1
+assert item.foo == 1
+)py"));
 }
 
 TEST_F(TestPythonBindings, PublicApiMatchesStubs)
@@ -144,6 +199,20 @@ assert li.getPath() == 'test.mp4', li.getPath()
 )py"));
 }
 
+TEST_F(TestPythonBindings, SubclassCallsSuperNew)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+class Item(xbmcgui.ListItem):
+    def __new__(cls, label):
+        return super().__new__(cls, label, offscreen=True)
+
+item = Item('sub')
+assert isinstance(item, Item)
+assert item.getLabel() == 'sub'
+)py"));
+}
+
 // construction happens in tp_new, which drops keyword arguments when retrying for a subclass, so offscreen must be positional here
 TEST_F(TestPythonBindings, SubclassExtraKwargs)
 {
@@ -172,12 +241,21 @@ TEST_F(TestPythonBindings, SubclassSetsClassAttributes)
     GTEST_SKIP() << "python runtime not initialized";
   ASSERT_TRUE(s_mainImportOk);
   EXPECT_TRUE(RunPy(R"py(
-import xbmc
+import gc, sys, weakref, xbmc
+gc.collect()
+meta = type(xbmc.Player)
+refs = sys.getrefcount(meta)
 class Watcher(xbmc.Player):
     stops = 0
 Watcher.stops += 1
 Watcher.extra = 'set'
 assert Watcher.stops == 1 and Watcher.extra == 'set'
+Watcher.alias = Watcher
+watcher = weakref.ref(Watcher)
+del Watcher
+gc.collect()
+assert watcher() is None
+assert sys.getrefcount(meta) == refs
 try:
     xbmc.Player.stops = 1
 except AttributeError:
@@ -201,6 +279,14 @@ class A(xbmcgui.Action):
         pass
 a = A()
 assert a.getId() == -1, a.getId()
+
+import xbmc
+class Monitor(xbmc.Monitor):
+    def __init__(self):
+        self.marker = 7
+m = Monitor()
+assert m.marker == 7
+assert not m.abortRequested()
 )py"));
 }
 
@@ -223,9 +309,17 @@ class AddonWindow(xbmcgui.Window):
 
     def onAction(self, action):
         assert isinstance(action, xbmcgui.Action)
-        self.actions.append(action.getId())
+        self.actions.append(action)
+        if len(self.actions) == 1:
+            self.default_action(action)
+
+    def default_action(self, action):
+        super().onAction(action)
 
 addon_window = AddonWindow()
+addon_window.onAction(xbmcgui.Action())
+assert len(addon_window.actions) == 1
+addon_window.actions.clear()
 )py");
     EXPECT_TRUE(created);
     if (created)
@@ -234,14 +328,18 @@ addon_window = AddonWindow()
       EXPECT_NE(window, nullptr);
       if (window)
       {
+        window->AddControl(new CGUIControlGroup(WINDOW_PYTHON_START, 101, 0, 0, 40, 40));
+        EXPECT_TRUE(RunPy("addon_window.control = addon_window.getControl(101)\n"));
         window->OnAction(CAction(ACTION_SELECT_ITEM));
         EXPECT_TRUE(RunPy("import xbmc\n"
                           "xbmc.sleep(10)\n"
-                          "assert addon_window.actions == [xbmcgui.ACTION_SELECT_ITEM], "
+                          "assert [a.getId() for a in addon_window.actions] == "
+                          "[xbmcgui.ACTION_SELECT_ITEM], "
                           "addon_window.actions\n"));
       }
     }
-    EXPECT_TRUE(RunPy("globals().pop('addon_window', None)\n"));
+    EXPECT_TRUE(RunPy("import gc\nglobals().pop('addon_window', None)\ngc.collect()\n"));
+    EXPECT_EQ(gui.GetWindowManager().GetWindow(WINDOW_PYTHON_START), nullptr);
   }
   CServiceBroker::UnregisterWinSystem();
 }
@@ -336,6 +434,82 @@ tag.setCast([xbmc.Actor('a', 'lead'), xbmc.Actor('b')])
 )py"));
 }
 
+TEST_F(TestPythonBindings, IteratorsAsVectorArguments)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+from itertools import chain
+
+tag = xbmc.InfoTagVideo(offscreen=True)
+tag.setCast(iter([xbmc.Actor('a')]))
+assert [actor.getName() for actor in tag.getActors()] == ['a']
+tag.setGenres(filter(bool, ['Comedy', '', 'Drama']))
+assert tag.getGenres() == ['Comedy', 'Drama']
+tag.setGenres('')
+assert tag.getGenres() == []
+tag.setGenres('AB')
+assert tag.getGenres() == ['A', 'B']
+tag.setGenres(b'')
+assert tag.getGenres() == []
+
+item = xbmcgui.ListItem(offscreen=True)
+xbmcplugin.addDirectoryItems(-1, chain([('movie.mp4', item)]))
+assert item.getPath() == 'movie.mp4'
+)py"));
+}
+
+TEST_F(TestPythonBindings, GeneratorElementsLiveThroughTheCall)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+# Retain finalized objects so premature finalization fails an assertion safely.
+finalized = []
+class TemporaryActor(xbmc.Actor):
+    def __del__(self):
+        finalized.append(self)
+        self.setName('finalized')
+
+tag = xbmc.InfoTagVideo(offscreen=True)
+tag.setCast(TemporaryActor(name) for name in ('a', 'b'))
+assert len(finalized) == 2
+assert [actor.getName() for actor in tag.getActors()] == ['a', 'b']
+
+class TemporaryItem(xbmcgui.ListItem):
+    def __del__(self):
+        finalized.append((self, self.getPath()))
+
+items = ((path, TemporaryItem(offscreen=True)) for path in ('movie.mp4',))
+xbmcplugin.addDirectoryItems(-1, items)
+assert finalized[-1][1] == 'movie.mp4'
+del finalized
+)py"));
+}
+
+TEST_F(TestPythonBindings, InfoTagsKeepListItemAlive)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+import gc
+import weakref
+
+for getter in ('getVideoInfoTag', 'getMusicInfoTag', 'getPictureInfoTag', 'getGameInfoTag'):
+    item = xbmcgui.ListItem(offscreen=True)
+    owner = weakref.ref(item)
+    tag = getattr(item, getter)()
+    del item
+    assert owner() is not None, getter
+    del tag
+    assert owner() is None, getter
+
+    item = xbmcgui.ListItem(offscreen=True)
+    owner = weakref.ref(item)
+    item.tag = getattr(item, getter)()
+    del item
+    gc.collect()
+    assert owner() is None, getter
+)py"));
+}
+
 // python owns each object in a returned list
 TEST_F(TestPythonBindings, ListElementsAreOwned)
 {
@@ -355,7 +529,6 @@ del actors
 )py"));
 }
 
-// two live sub-interpreters: unpatched SWIG re-creates the builtin types per interpreter and repoints the process-wide clientdata (swig/swig#3535)
 TEST_F(TestPythonBindings, TwoSubInterpreters)
 {
   if (!s_pythonUp)
@@ -371,6 +544,8 @@ li = xbmcgui.ListItem('first', '', '', True)
 assert li.getLabel() == 'first'
 assert isinstance(li.getVideoInfoTag(), xbmc.InfoTagVideo)
 )py"));
+  const PyObject* firstType =
+      PyDict_GetItemString(PyModule_GetDict(PyImport_AddModule("xbmcgui")), "ListItem");
 
   PyThreadState_Swap(mainState);
   PyThreadState* second = Py_NewInterpreter();
@@ -382,6 +557,11 @@ assert li.getLabel() == 'second'
 assert isinstance(li.getVideoInfoTag(), xbmc.InfoTagVideo)
 del li
 )py"));
+  const PyObject* secondType =
+      PyDict_GetItemString(PyModule_GetDict(PyImport_AddModule("xbmcgui")), "ListItem");
+  EXPECT_NE(firstType, nullptr);
+  EXPECT_NE(secondType, nullptr);
+  EXPECT_NE(firstType, secondType);
   Py_EndInterpreter(second);
 
   PyThreadState_Swap(first);
@@ -399,5 +579,20 @@ import xbmcgui
 assert xbmcgui.ListItem('main', '', '', True).getLabel() == 'main'
 )py"));
 }
+
+#ifdef HAS_WEB_INTERFACE
+TEST_F(TestPythonBindings, WsgiResponseBodyKeepsResponseAlive)
+{
+  ASSERT_TRUE(s_mainImportOk);
+  EXPECT_TRUE(RunPy(R"py(
+import xbmcwsgi
+start_response = xbmcwsgi.WsgiResponse()
+write = start_response('200 OK', [('Content-Type', 'text/plain')])
+assert isinstance(write, xbmcwsgi.WsgiResponseBody)
+del start_response
+write('body')
+)py"));
+}
+#endif
 
 } // namespace

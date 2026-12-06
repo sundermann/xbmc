@@ -22,6 +22,7 @@
 #include "filesystem/SpecialProtocol.h"
 #include "guilib/GUIComponent.h"
 #include "guilib/GUIWindowManager.h"
+#include "interfaces/legacy/CallbackHandler.h"
 #include "interfaces/python/PyContext.h"
 #include "interfaces/python/PythonToCppException.h"
 #include "interfaces/python/pythreadstate.h"
@@ -66,7 +67,7 @@ using namespace XFILE;
 using namespace std::chrono_literals;
 
 static const std::string getListOfAddonClassesAsString(
-    XBMCAddon::AddonClass::Ref<XBMCAddon::Python::PythonLanguageHook>& languageHook)
+    XBMCAddon::AddonClass::Ref<XBMCAddon::InterpreterContext>& languageHook)
 {
   std::string message;
   std::unique_lock l(*(languageHook.get()));
@@ -190,7 +191,7 @@ bool CPythonInvoker::execute(const std::string& script, std::vector<std::wstring
   PyEval_RestoreThread(l_threadState);
   if (newInterp)
   {
-    m_languageHook = new XBMCAddon::Python::PythonLanguageHook(l_threadState->interp);
+    m_languageHook = new XBMCAddon::InterpreterContext(l_threadState->interp, m_python);
     m_languageHook->RegisterMe();
 
     onInitialization();
@@ -611,7 +612,7 @@ void CPythonInvoker::onExecutionDone()
     PyGC_Collect();
 
     // Pre-clear all module dictionaries before calling Py_EndInterpreter.
-    // This ensures SWIG destructors fire cleanly while the interpreter
+    // This ensures binding destructors fire cleanly while the interpreter
     // is still fully initialised, preventing a SIGSEGV inside
     // _PyModule_ClearDict when Py_EndInterpreter tears down the interpreter.
     PyObject* modules = PyImport_GetModuleDict();

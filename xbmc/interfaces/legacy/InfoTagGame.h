@@ -53,10 +53,8 @@ private:
   bool owned;
 
 public:
-#ifndef SWIG
   explicit InfoTagGame(const KODI::GAME::CGameInfoTag* tag);
   explicit InfoTagGame(KODI::GAME::CGameInfoTag* tag, bool offscreen = false);
-#endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
   ///
@@ -579,7 +577,6 @@ public:
   void setTags(const std::vector<String>& tags);
 #endif
 
-#ifndef SWIG
   static void setTitleRaw(KODI::GAME::CGameInfoTag* infoTag, const String& title);
   static void setPlatformRaw(KODI::GAME::CGameInfoTag* infoTag, const String& platform);
   static void setGenresRaw(KODI::GAME::CGameInfoTag* infoTag, const std::vector<String>& genres);
@@ -588,7 +585,6 @@ public:
   static void setOverviewRaw(KODI::GAME::CGameInfoTag* infoTag, const String& overview);
   static void setYearRaw(KODI::GAME::CGameInfoTag* infoTag, unsigned int year);
   static void setGameClientRaw(KODI::GAME::CGameInfoTag* infoTag, const String& gameClient);
-#endif
 };
 
 } // namespace xbmc

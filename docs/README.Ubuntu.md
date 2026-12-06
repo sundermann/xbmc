@@ -144,7 +144,7 @@ sudo apt install autoconf automake autopoint autotools-dev cmake \
   libtinyxml2-dev libtool libudev-dev libunistring-dev libva-dev \
   libvdpau-dev libvorbis-dev libxmu-dev libxrandr-dev \
   libxt-dev lsb-release meson nasm ninja-build nlohmann-json3-dev \
-  python3-dev python3-pil python3-pip swig unzip uuid-dev zip \
+  python3-dev python3-pil python3-pip unzip uuid-dev zip \
   zlib1g-dev
 ```
 
@@ -182,7 +182,7 @@ sudo apt install libgbm-dev libinput-dev libxkbcommon-dev
 ```
 
 > [!NOTE]  
-> The Python bindings need SWIG 4.5.0 or newer, which no Ubuntu release up to 26.04 (Resolute) packages. Install `bison` and configure Kodi with `-DENABLE_INTERNAL_SWIG=ON` to build the pinned version as part of the Kodi build.
+> Python-enabled builds require CPython 3.13 or newer and its development headers. CMake downloads the pinned pybind11 headers.
 
 Optional packages that you might want to install for extra functionality (generating doxygen documentation, for instance):
 ```

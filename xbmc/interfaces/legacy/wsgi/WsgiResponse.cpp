@@ -61,7 +61,6 @@ namespace XBMCAddon
       return &m_body;
     }
 
-#ifndef SWIG
     void WsgiResponse::Append(const std::string& data)
     {
       if (!data.empty())
@@ -87,6 +86,5 @@ namespace XBMCAddon
 
       return true;
     }
-#endif
   }
 }

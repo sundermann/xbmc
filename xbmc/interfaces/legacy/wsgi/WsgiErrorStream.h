@@ -78,14 +78,12 @@ namespace XBMCAddon
       void writelines(const std::vector<String>& seq);
 #endif
 
-#ifndef SWIG
       /**
        * Sets the given request.
        */
       void SetRequest(HTTPPythonRequest* request);
 
       HTTPPythonRequest* m_request;
-#endif
     };
     /// @}
   }

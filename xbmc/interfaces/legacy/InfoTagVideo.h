@@ -209,9 +209,7 @@ namespace XBMCAddon
       void setThumbnail(const String& thumbnail) { m_thumbnail = thumbnail; }
 #endif
 
-#ifndef SWIG
       SActorInfo ToActorInfo() const;
-#endif
 
     private:
       String m_name;
@@ -600,9 +598,7 @@ namespace XBMCAddon
       void setHDRDetail(const String& hdrdetail) { m_hdrDetail = hdrdetail; }
 #endif
 
-#ifndef SWIG
       CStreamDetailVideo* ToStreamDetailVideo() const;
-#endif
 
     private:
       int m_width;
@@ -772,9 +768,7 @@ namespace XBMCAddon
       void setLanguage(const String& language) { m_language = language; }
 #endif
 
-#ifndef SWIG
       CStreamDetailAudio* ToStreamDetailAudio() const;
-#endif
 
     private:
       int m_channels;
@@ -866,9 +860,7 @@ namespace XBMCAddon
       void setLanguage(const String& language) { m_language = language; }
 #endif
 
-#ifndef SWIG
       CStreamDetailSubtitle* ToStreamDetailSubtitle() const;
-#endif
 
     private:
       String m_language;
@@ -893,9 +885,7 @@ namespace XBMCAddon
     class ContentGeometrySection : public AddonClass
     {
     public:
-#ifndef SWIG
       explicit ContentGeometrySection(const KODI::VIDEO::GEOMETRY::GeometrySection& section);
-#endif
       ContentGeometrySection() = default;
       ~ContentGeometrySection() override = default;
 
@@ -1020,9 +1010,7 @@ namespace XBMCAddon
 #endif
 
     private:
-#ifndef SWIG
       KODI::VIDEO::GEOMETRY::GeometrySection m_section;
-#endif
     };
     /// @}
 
@@ -1061,9 +1049,7 @@ namespace XBMCAddon
     class ContentGeometry : public AddonClass
     {
     public:
-#ifndef SWIG
       explicit ContentGeometry(const KODI::VIDEO::GEOMETRY::EffectiveGeometry& geometry);
-#endif
       ContentGeometry() = default;
       ~ContentGeometry() override = default;
 
@@ -1388,11 +1374,9 @@ namespace XBMCAddon
 #endif
 
     private:
-#ifndef SWIG
       //! \brief Default-constructed means container: an object nobody resolved into
       //! describes a stream nothing is known about.
       KODI::VIDEO::GEOMETRY::EffectiveGeometry m_geometry;
-#endif
     };
     /// @}
 
@@ -1427,10 +1411,8 @@ namespace XBMCAddon
       bool owned;
 
     public:
-#ifndef SWIG
       explicit InfoTagVideo(const CVideoInfoTag* tag);
       explicit InfoTagVideo(CVideoInfoTag* tag, bool offscreen = false);
-#endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
       ///
@@ -3366,7 +3348,6 @@ namespace XBMCAddon
       void setAvailableFanart(const std::vector<Properties>& images);
 #endif
 
-#ifndef SWIG
       static void setDbIdRaw(CVideoInfoTag* infoTag, int dbId);
       static void setUniqueIDRaw(CVideoInfoTag* infoTag,
                                  const String& uniqueID,
@@ -3449,7 +3430,6 @@ namespace XBMCAddon
                                          int season = -1);
       static void setAvailableFanartRaw(CVideoInfoTag* infoTag,
                                         const std::vector<Properties>& images);
-#endif
     };
   }
 }

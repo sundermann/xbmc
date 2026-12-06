@@ -15,7 +15,7 @@
 #include "dialogs/GUIDialogBoxBase.h"
 #include "dialogs/GUIDialogExtendedProgressBar.h"
 #include "dialogs/GUIDialogProgress.h"
-#include "swighelper.h"
+
 
 #include <string>
 #include <vector>
@@ -24,9 +24,7 @@ namespace XBMCAddon
 {
 namespace xbmcgui
 {
-#ifndef SWIG
-// These constants are exposed to Python via SWIG_CONSTANT in ModuleXbmcgui.h.
-// Excluded from SWIG processing here to avoid Warning 302 redefinition.
+// These constants are exposed to Python in xbmcgui.
 constexpr int INPUT_ALPHANUM{0};
 constexpr int INPUT_NUMERIC{1};
 constexpr int INPUT_DATE{2};
@@ -36,7 +34,6 @@ constexpr int INPUT_PASSWORD{5};
 
 constexpr int PASSWORD_VERIFY{1};
 constexpr int ALPHANUM_HIDE_INPUT{2};
-#endif
 
     ///
     /// \defgroup python_Dialog Dialog
@@ -961,9 +958,6 @@ constexpr int ALPHANUM_HIDE_INPUT{2};
     };
     //@}
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
-    SWIG_CONSTANT2(int, DLG_YESNO_NO_BTN, CONTROL_NO_BUTTON);
-    SWIG_CONSTANT2(int, DLG_YESNO_YES_BTN, CONTROL_YES_BUTTON);
-    SWIG_CONSTANT2(int, DLG_YESNO_CUSTOM_BTN, CONTROL_CUSTOM_BUTTON);
 #endif
 } // namespace xbmcgui
 } // namespace XBMCAddon

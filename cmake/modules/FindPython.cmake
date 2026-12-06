@@ -12,7 +12,7 @@
 # PYTHON_PATH - use external python not found in system paths
 #               usage: -DPYTHON_PATH=/path/to/python/lib
 # PYTHON_VER - use exact python version, fail if not found
-#               usage: -DPYTHON_VER=3.8
+#               usage: -DPYTHON_VER=3.13
 #
 # --------
 #
@@ -21,6 +21,7 @@
 #   ${APP_NAME_LC}::Python - The Python library
 
 if(NOT TARGET ${APP_NAME_LC}::${CMAKE_FIND_PACKAGE_NAME})
+  set(VERSION 3.13)
   # for Depends builds, set search root dir to libdir path
   if(KODI_DEPENDSBUILD)
     set(Python3_USE_STATIC_LIBS TRUE)
@@ -59,7 +60,16 @@ if(NOT TARGET ${APP_NAME_LC}::${CMAKE_FIND_PACKAGE_NAME})
 
   find_package(Python3 ${VERSION} ${EXACT_VER} COMPONENTS Development ${SEARCH_QUIET})
 
+  # FindPython3 does not look for versions older than requested, so an outdated
+  # Python would be treated as missing instead of being reported below.
+  if(NOT Python3_FOUND AND NOT EXACT_VER)
+    find_package(Python3 3.0...<3.13 COMPONENTS Development ${SEARCH_QUIET})
+  endif()
+
   if(Python3_FOUND)
+    if(Python3_VERSION VERSION_LESS 3.13)
+      message(FATAL_ERROR "Kodi requires CPython 3.13 or newer (found ${Python3_VERSION})")
+    endif()
     if(KODI_DEPENDSBUILD)
       set(EXPAT_USE_STATIC_LIBS TRUE)
       find_package(EXPAT REQUIRED ${SEARCH_QUIET})

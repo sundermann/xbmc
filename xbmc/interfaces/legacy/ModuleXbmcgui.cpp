@@ -8,7 +8,7 @@
 
 #include "ModuleXbmcgui.h"
 
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "ServiceBroker.h"
 #include "guilib/GUIComponent.h"
 #include "guilib/GUIWindowManager.h"

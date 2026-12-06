@@ -11,7 +11,7 @@
 #include "AddonCallback.h"
 #include "AddonString.h"
 #include "Control.h"
-#include "swighelper.h"
+
 
 #include <limits.h>
 #include <mutex>
@@ -45,7 +45,6 @@ namespace XBMCAddon
     public:
       Action() = default;
 
-#ifndef SWIG
       explicit Action(const CAction& caction) { setFromCAction(caction); }
 
       void setFromCAction(const CAction& caction);
@@ -59,7 +58,6 @@ namespace XBMCAddon
 
       // Not sure if this is correct but it's here for now.
       AddonClass::Ref<Control> control; // previously pObject
-#endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
       ///
@@ -192,7 +190,6 @@ namespace XBMCAddon
       void doRemoveControl(Control* pControl, CCriticalSection* gcontext, bool wait);
 
     protected:
-#ifndef SWIG
       InterceptorBase* window;
       int iWindowId = -1;
 
@@ -243,44 +240,42 @@ namespace XBMCAddon
        */
       Control* GetControlById(int iControlId, CCriticalSection* gc);
 
-      SWIGHIDDENVIRTUAL void PulseActionEvent();
+      virtual void PulseActionEvent();
       // before the script can run: it may read ListItem labels straight away
-      SWIGHIDDENVIRTUAL void PublishListItem();
-      SWIGHIDDENVIRTUAL bool WaitForActionEvent(unsigned int milliseconds);
-#endif
+      virtual void PublishListItem();
+      virtual bool WaitForActionEvent(unsigned int milliseconds);
 
     public:
       explicit Window(int existingWindowId = -1);
 
       ~Window() override;
 
-#ifndef SWIG
-      SWIGHIDDENVIRTUAL bool    OnMessage(CGUIMessage& message);
-      SWIGHIDDENVIRTUAL bool    OnAction(const CAction &action);
-      SWIGHIDDENVIRTUAL bool    OnBack(int actionId);
-      SWIGHIDDENVIRTUAL void    OnDeinitWindow(int nextWindowID);
+      virtual bool    OnMessage(CGUIMessage& message);
+      virtual bool    OnAction(const CAction &action);
+      virtual bool    OnBack(int actionId);
+      virtual void    OnDeinitWindow(int nextWindowID);
 
-      SWIGHIDDENVIRTUAL bool IsDialogRunning() const
+      virtual bool IsDialogRunning() const
       {
         XBMC_TRACE;
         return false;
       }
-      SWIGHIDDENVIRTUAL bool IsDialog() const
+      virtual bool IsDialog() const
       {
         XBMC_TRACE;
         return false;
       }
-      SWIGHIDDENVIRTUAL bool IsModalDialog() const
+      virtual bool IsModalDialog() const
       {
         XBMC_TRACE;
         return false;
       }
-      SWIGHIDDENVIRTUAL bool IsMediaWindow() const
+      virtual bool IsMediaWindow() const
       {
         XBMC_TRACE;
         return false;
       }
-      SWIGHIDDENVIRTUAL void    dispose();
+      virtual void    dispose();
 
       /**
        * This is called from the InterceptorBase destructor to prevent further
@@ -291,7 +286,6 @@ namespace XBMCAddon
         std::unique_lock lock(*this);
         window = NULL;
       }
-#endif
 
       //
       /// @defgroup python_xbmcgui_window_cb Callback functions from Kodi to add-on
@@ -525,7 +519,7 @@ namespace XBMCAddon
       ///
       show();
 #else
-      SWIGHIDDENVIRTUAL void show();
+      virtual void show();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -542,7 +536,7 @@ namespace XBMCAddon
       ///
       setFocus(...);
 #else
-      SWIGHIDDENVIRTUAL void setFocus(Control* pControl);
+      virtual void setFocus(Control* pControl);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -557,7 +551,7 @@ namespace XBMCAddon
       ///
       setFocusId(...);
 #else
-      SWIGHIDDENVIRTUAL void setFocusId(int iControlId);
+      virtual void setFocusId(int iControlId);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -572,7 +566,7 @@ namespace XBMCAddon
       ///
       getFocus();
 #else
-      SWIGHIDDENVIRTUAL Control* getFocus();
+      virtual Control* getFocus();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -587,7 +581,7 @@ namespace XBMCAddon
       ///
       getFocusId();
 #else
-      SWIGHIDDENVIRTUAL long getFocusId();
+      virtual long getFocusId();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -605,7 +599,7 @@ namespace XBMCAddon
       ///
       removeControl(...);
 #else
-      SWIGHIDDENVIRTUAL void removeControl(Control* pControl);
+      virtual void removeControl(Control* pControl);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -624,7 +618,7 @@ namespace XBMCAddon
       ///
       removeControls(...);
 #else
-      SWIGHIDDENVIRTUAL void removeControls(std::vector<Control*> pControls);
+      virtual void removeControls(std::vector<Control*> pControls);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -640,7 +634,7 @@ namespace XBMCAddon
       ///
       getHeight();
 #else
-      SWIGHIDDENVIRTUAL long getHeight();
+      virtual long getHeight();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -656,7 +650,7 @@ namespace XBMCAddon
       ///
       getWidth();
 #else
-      SWIGHIDDENVIRTUAL long getWidth();
+      virtual long getWidth();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -688,7 +682,7 @@ namespace XBMCAddon
       ///
       setProperty(...);
 #else
-      SWIGHIDDENVIRTUAL void setProperty(const char* key, const String& value);
+      virtual void setProperty(const char* key, const String& value);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -718,7 +712,7 @@ namespace XBMCAddon
       ///
       getProperty(...);
 #else
-      SWIGHIDDENVIRTUAL String getProperty(const char* key);
+      virtual String getProperty(const char* key);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -748,7 +742,7 @@ namespace XBMCAddon
       ///
       clearProperty(...);
 #else
-      SWIGHIDDENVIRTUAL void clearProperty(const char* key);
+      virtual void clearProperty(const char* key);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -770,7 +764,7 @@ namespace XBMCAddon
       ///
       clearProperties();
 #else
-      SWIGHIDDENVIRTUAL void clearProperties();
+      virtual void clearProperties();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -785,7 +779,7 @@ namespace XBMCAddon
       ///
       close();
 #else
-      SWIGHIDDENVIRTUAL void close();
+      virtual void close();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -797,7 +791,7 @@ namespace XBMCAddon
       doModal();
 #else
 
-      SWIGHIDDENVIRTUAL void doModal();
+      virtual void doModal();
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -833,7 +827,7 @@ namespace XBMCAddon
       ///
       addControl(...);
 #else
-      SWIGHIDDENVIRTUAL void addControl(Control* pControl);
+      virtual void addControl(Control* pControl);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -852,7 +846,7 @@ namespace XBMCAddon
       ///
       addControls(...);
 #else
-      SWIGHIDDENVIRTUAL void addControls(std::vector<Control*> pControls);
+      virtual void addControls(std::vector<Control*> pControls);
 #endif
 
 #ifdef DOXYGEN_SHOULD_USE_THIS
@@ -872,7 +866,7 @@ namespace XBMCAddon
       ///
       getControl(...);
 #else
-      SWIGHIDDENVIRTUAL Control* getControl(int iControlId);
+      virtual Control* getControl(int iControlId);
 #endif
     };
     ///@}

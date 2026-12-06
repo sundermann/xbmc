@@ -20,13 +20,11 @@ namespace XBMCAddon
         m_line()
     { }
 
-#ifndef SWIG
     WsgiInputStreamIterator::WsgiInputStreamIterator(const String& data, bool end /* = false */)
       : m_data(data),
         m_remaining(end ? 0 : data.size()),
         m_line()
     { }
-#endif
 
     WsgiInputStreamIterator::~WsgiInputStreamIterator() = default;
 
@@ -97,7 +95,6 @@ namespace XBMCAddon
       return lines;
     }
 
-#ifndef SWIG
     WsgiInputStreamIterator& WsgiInputStreamIterator::operator++()
     {
       m_line.clear();
@@ -127,7 +124,6 @@ namespace XBMCAddon
     {
       return m_line;
     }
-#endif
 
     WsgiInputStream::WsgiInputStream()
       : m_request(NULL)
@@ -138,7 +134,6 @@ namespace XBMCAddon
       m_request = NULL;
     }
 
-#ifndef SWIG
     WsgiInputStreamIterator* WsgiInputStream::begin()
     {
       return new WsgiInputStreamIterator(m_data, false);
@@ -161,6 +156,5 @@ namespace XBMCAddon
       m_offset = 0;
       m_remaining = m_data.size();
     }
-#endif
   }
 }

@@ -8,7 +8,7 @@
 
 #include "Keyboard.h"
 
-#include "LanguageHook.h"
+#include "interfaces/python/InterpreterContext.h"
 #include "guilib/GUIKeyboardFactory.h"
 #include "messaging/ApplicationMessenger.h"
 #include "utils/Variant.h"
