@@ -219,7 +219,6 @@ protected:
   void TearDown() override
   {
     m_scripts.Uninitialize();
-    m_scripts.SetOwnGilForTesting(false);
     for (const auto& id : m_modules)
     {
       CServiceBroker::GetAddonMgr().UnloadAddon(id);
@@ -622,19 +621,21 @@ _kodi_rendezvous.release()
 )py"};
   ASSERT_FALSE(hold.path.empty());
   ASSERT_FALSE(release.path.empty());
-  for (const bool ownGil : {false, true})
+  for (const bool requiresSharedGil : {true, false})
   {
-    m_scripts.SetOwnGilForTesting(ownGil);
     g_holdingGil.Reset();
     g_releaseGil.Reset();
-    ASSERT_GE(m_scripts.ExecuteAsync(hold.path, Addon("script.kodi.hold")), 0);
+    ASSERT_GE(m_scripts.ExecuteAsync(hold.path, Addon("script.kodi.hold", requiresSharedGil)), 0);
     ASSERT_TRUE(g_holdingGil.Wait(3s));
-    EXPECT_EQ(m_scripts.ExecuteSync(release.path, Addon("script.kodi.release"), {}, 5000), 0);
+    EXPECT_EQ(m_scripts.ExecuteSync(release.path, Addon("script.kodi.release", requiresSharedGil),
+                                    {}, 5000),
+              0);
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     while (m_scripts.IsRunning(hold.path) && std::chrono::steady_clock::now() < deadline)
       std::this_thread::sleep_for(10ms);
     EXPECT_FALSE(m_scripts.IsRunning(hold.path));
-    EXPECT_EQ(hold.Result(), ownGil ? "True" : "False");
+    const bool independent = PY_VERSION_HEX >= 0x030e0000 && !requiresSharedGil;
+    EXPECT_EQ(hold.Result(), independent ? "True" : "False");
   }
 }
 
@@ -661,9 +662,9 @@ if monitor.waitForAbort(3):
   EXPECT_EQ(script.Result(), "cleared");
 }
 
+#if PY_VERSION_HEX >= 0x030e0000
 TEST_F(TestPythonRuntime, IndependentInterpretersShareThePlaylist)
 {
-  m_scripts.SetOwnGilForTesting(true);
   const TestScript script{R"py(
 import _kodi_rendezvous, sys, xbmc, xbmcgui
 
@@ -716,10 +717,10 @@ for i in range(100):
   EXPECT_EQ(playlist.size(), 201);
   playlist.Clear();
 }
+#endif
 
 TEST_F(TestPythonRuntime, RoutesDeclaredPythonModuleDependenciesToTheSharedGil)
 {
-  m_scripts.SetOwnGilForTesting(true);
   InstallModule("script.module.kodi.shared", true);
   InstallModule("script.module.kodi.bridge", false, {"script.module.kodi.shared"});
   const TestScript script{R"py(
@@ -736,7 +737,7 @@ if isinstance(xbmcgui.ListItem(offscreen=True).getVideoInfoTag(), xbmc.InfoTagVi
   ASSERT_FALSE(script.path.empty());
   const std::vector<std::pair<ADDON::AddonPtr, std::string>> cases{
       {nullptr, "shared"},
-      {Addon("script.kodi.unmarked"), "own"},
+      {Addon("script.kodi.unmarked"), PY_VERSION_HEX >= 0x030e0000 ? "own" : "shared"},
       {Addon("script.kodi.marked", true), "shared"},
       {Addon("script.kodi.direct", false, {"script.module.kodi.shared"}), "shared"},
       {Addon("script.kodi.transitive", false, {"script.module.kodi.bridge"}), "shared"},
@@ -749,9 +750,9 @@ if isinstance(xbmcgui.ListItem(offscreen=True).getVideoInfoTag(), xbmc.InfoTagVi
   }
 }
 
+#if PY_VERSION_HEX >= 0x030e0000
 TEST_F(TestPythonRuntime, OwnGilAllowsDaemonThreadsButRejectsForkAndExec)
 {
-  m_scripts.SetOwnGilForTesting(true);
   const TestScript script{R"py(
 from pathlib import Path
 from threading import Thread
@@ -792,7 +793,6 @@ Path(__file__ + '.result').write_text(','.join(result))
 TEST_F(TestPythonRuntime, AnIncompatibleNativeImportDoesNotRerunTheScript)
 {
   const KODI::GUILIB::TEST::CTestGUIComponent gui;
-  m_scripts.SetOwnGilForTesting(true);
   const TestScript script{R"py(
 with open(__file__ + '.result', 'a') as result:
     result.write('ran')
@@ -808,7 +808,6 @@ with open(__file__ + '.result', 'a') as result:
 
 TEST_F(TestPythonRuntime, DoesNotReuseAnInterpreterAfterItsGilModeChanges)
 {
-  m_scripts.SetOwnGilForTesting(true);
   const TestScript script{R"py(
 from pathlib import Path
 count = globals().get('count', 0) + 1
@@ -850,7 +849,6 @@ Path(__file__ + '.result').write_text(str(count))
 
 TEST_F(TestPythonRuntime, CancellingAnOwnGilScriptLeavesASharedGilScriptRunning)
 {
-  m_scripts.SetOwnGilForTesting(true);
   const TestScript own{R"py(
 from pathlib import Path
 import xbmc
@@ -886,6 +884,7 @@ while time.monotonic() < deadline:
   EXPECT_EQ(own.Result(), "cancelled");
   EXPECT_EQ(shared.Result(), "progress");
 }
+#endif
 #endif
 
 #if GTEST_HAS_DEATH_TEST

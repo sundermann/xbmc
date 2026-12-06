@@ -34,6 +34,7 @@ class XBPython : public IPlayerCallback, public ANNOUNCEMENT::IAnnouncer
 public:
   XBPython();
   ~XBPython() override;
+  static bool SupportsOwnGil();
   void OnPlayBackEnded() override;
   void OnPlayBackStarted(const CFileItem& file) override;
   void OnAVStarted(const CFileItem& file) override;
