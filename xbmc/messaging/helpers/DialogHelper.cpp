@@ -10,6 +10,11 @@
 
 #include "ServiceBroker.h"
 #include "messaging/ApplicationMessenger.h"
+#include "threads/Thread.h"
+
+#ifdef HAS_PYTHON
+#include "interfaces/python/InterpreterContext.h"
+#endif
 
 #include <cassert>
 #include <utility>
@@ -20,6 +25,18 @@ namespace MESSAGING
 {
 namespace HELPERS
 {
+CEvent* GetDialogStopEvent()
+{
+  if (CThread* thread = CThread::GetCurrentThread())
+    return &thread->GetStopWaitEvent();
+#ifdef HAS_PYTHON
+  // Python-created threads share the script worker's shutdown deadline.
+  if (const auto* context = XBMCAddon::InterpreterContext::GetCurrent())
+    return context->GetStopWaitEvent();
+#endif
+  return nullptr;
+}
+
 DialogResponse ShowYesNoDialogText(CVariant heading, CVariant text, CVariant noLabel, CVariant yesLabel, uint32_t autoCloseTimeout)
 {
   return ShowYesNoCustomDialog(std::move(heading), std::move(text), std::move(noLabel),

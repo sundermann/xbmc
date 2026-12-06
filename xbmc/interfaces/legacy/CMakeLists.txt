@@ -3,7 +3,6 @@ set(SOURCES AddonCallback.cpp
             Addon.cpp
             AddonUtils.cpp
             CallbackFunction.cpp
-            CallbackHandler.cpp
             Control.cpp
             Dialog.cpp
             DrmCryptoSession.cpp
@@ -37,7 +36,6 @@ set(HEADERS Addon.h
             Alternative.h
             aojsonrpc.h
             CallbackFunction.h
-            CallbackHandler.h
             Control.h
             Dialog.h
             Dictionary.h

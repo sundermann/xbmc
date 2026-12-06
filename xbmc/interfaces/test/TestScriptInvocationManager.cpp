@@ -18,6 +18,7 @@
 #include "interfaces/generic/ScriptInvocationManager.h"
 #include "interfaces/generic/ScriptRunner.h"
 #include "test/TestUtils.h"
+#include "threads/Thread.h"
 #include "utils/URIUtils.h"
 
 #include <algorithm>
@@ -53,6 +54,7 @@ struct SRuns
   int running{0};
   int most{0};
   bool finish{false};
+  std::function<void()> wait;
   //! The ids of the runs started
   std::vector<int> ids;
   //! Told the plugin handle of a run as it ends, as a plugin ends its directory
@@ -81,7 +83,13 @@ protected:
     m_runs.ids.push_back(GetId());
     m_runs.most = std::max(m_runs.most, ++m_runs.running);
     m_runs.changed.notify_all();
-    if (m_runs.ignoreStops)
+    if (m_runs.wait)
+    {
+      lock.unlock();
+      m_runs.wait();
+      lock.lock();
+    }
+    else if (m_runs.ignoreStops)
       m_runs.changed.wait(lock, [this] { return m_runs.finish; });
     else
       m_runs.changed.wait_for(lock, TIMEOUT, [this] { return m_runs.finish || m_stopped; });
@@ -879,7 +887,16 @@ TEST_F(TestScriptInvocationManager, WaitForScriptSeesARunEndWithinTheTimeout)
   EXPECT_TRUE(waiting.get());
 }
 
-TEST_F(TestScriptInvocationManager, WaitForScriptIsWokenWhenUninitializeForgetsARun)
+TEST_F(TestScriptInvocationManager, ShutdownAbortsAModalDialogWait)
+{
+  m_runs.wait = [] { EXPECT_TRUE(CThread::GetCurrentThread()->GetStopWaitEvent().Wait(2s)); };
+  ASSERT_GE(Manager().ExecuteAsync(m_script), 0);
+  ASSERT_TRUE(RunningAtOnce(1));
+
+  Manager().Uninitialize();
+}
+
+TEST_F(TestScriptInvocationManager, WaitForScriptWaitsForARunToEndDuringShutdown)
 {
   {
     std::unique_lock lock(m_runs.lock);
@@ -894,12 +911,12 @@ TEST_F(TestScriptInvocationManager, WaitForScriptIsWokenWhenUninitializeForgetsA
   ASSERT_EQ(std::future_status::timeout, waiting.wait_for(20ms));
 
   auto uninitializing{std::async(std::launch::async, [] { Manager().Uninitialize(); })};
-  const bool woke{waiting.wait_for(TIMEOUT) == std::future_status::ready};
+  EXPECT_TRUE(WaitForRuns([](const SRuns& runs) { return runs.stops > 0; }));
+  EXPECT_EQ(std::future_status::timeout, waiting.wait_for(20ms));
 
   ASSERT_TRUE(Finish(1));
   ASSERT_EQ(std::future_status::ready, uninitializing.wait_for(TIMEOUT));
   ASSERT_EQ(std::future_status::ready, waiting.wait_for(TIMEOUT));
-  EXPECT_TRUE(woke);
   EXPECT_TRUE(waiting.get());
 }
 

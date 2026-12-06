@@ -23,6 +23,10 @@ typedef struct _object PyObject;
 using PyThreadState = struct _ts;
 
 class XBPython;
+namespace KODI::PYTHON
+{
+class Interpreter;
+}
 
 class CPythonInvoker : public IPythonInvoker
 {
@@ -33,6 +37,8 @@ public:
   bool Execute(const std::string& script,
                const std::vector<std::string>& arguments = std::vector<std::string>()) override;
 
+  bool RequestStop() override;
+  bool Interrupt() override;
   bool IsStopping() const override { return m_stop || IPythonInvoker::IsStopping(); }
 
 protected:
@@ -62,18 +68,20 @@ protected:
 private:
   void getAddonModuleDeps(const ADDON::AddonPtr& addon, std::set<std::string>& paths);
   bool execute(const std::string& script, std::vector<std::wstring>& arguments);
+  InvokerState ExecuteActive(const std::string& script,
+                             std::vector<std::wstring>& arguments,
+                             bool newInterpreter);
+  void WaitForThreads();
   FILE* PyFile_AsFileWithMode(PyObject* py_file, const char* mode);
 
   XBPython* const m_python;
-  PyThreadState* m_threadState;
-  PyThreadState* m_mainThreadState{nullptr};
-  bool m_stop = false;
-  std::atomic<int> m_raisingExit{0}; // stop() thread states in this interpreter
+  std::unique_ptr<KODI::PYTHON::Interpreter> m_interpreter;
+  PyThreadState* m_threadState{nullptr};
+  std::atomic<bool> m_stop{false};
+  std::atomic<int> m_raisingExit{0}; // Interrupt() thread states in this interpreter
   CEvent m_stoppedEvent;
 
-  XBMCAddon::AddonClass::Ref<XBMCAddon::InterpreterContext> m_languageHook;
-
-  static CCriticalSection s_critical;
+  XBMCAddon::AddonClass::Ref<XBMCAddon::InterpreterContext> m_context;
 
 private:
   struct PyObjectDeleter

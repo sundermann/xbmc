@@ -26,7 +26,6 @@ namespace XBMCAddon
       {
         Id = languageHook->GetAddonId();
         invokerId = languageHook->GetInvokerId();
-        languageHook->RegisterMonitorCallback(this);
       }
     }
 
@@ -72,13 +71,6 @@ namespace XBMCAddon
     {
       XBMC_TRACE;
       deallocating();
-      DelayedCallGuard dg(languageHook);
-      // we're shutting down so unregister me.
-      if (languageHook)
-      {
-        DelayedCallGuard dc;
-        languageHook->UnregisterMonitorCallback(this);
-      }
     }
   }
 }

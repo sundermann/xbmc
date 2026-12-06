@@ -8,9 +8,9 @@
 
 #include "DialogOKHelper.h"
 
+#include "DialogHelper.h"
 #include "ServiceBroker.h"
 #include "messaging/ApplicationMessenger.h"
-#include "threads/Thread.h"
 
 #include <memory>
 
@@ -25,9 +25,9 @@ namespace
 int SendDialogOK(std::shared_ptr<DialogOKMessage> options)
 {
   // another thread may be waiting for this one to stop, e.g. a player being closed
-  if (CThread* thread = CThread::GetCurrentThread(); thread)
-    return CServiceBroker::GetAppMessenger()->SendMsgAbortable(
-        TMSG_GUI_DIALOG_OK, -1, -1, std::move(options), thread->GetStopWaitEvent());
+  if (auto* stop = GetDialogStopEvent())
+    return CServiceBroker::GetAppMessenger()->SendMsgAbortable(TMSG_GUI_DIALOG_OK, -1, -1,
+                                                               std::move(options), *stop);
   return CServiceBroker::GetAppMessenger()->SendMsg(TMSG_GUI_DIALOG_OK, -1, -1, options.get());
 }
 } // namespace

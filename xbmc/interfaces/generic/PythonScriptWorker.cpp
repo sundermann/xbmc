@@ -9,7 +9,9 @@
 #include "PythonScriptWorker.h"
 
 #include "ScriptInvocationManager.h"
+#include "utils/log.h"
 
+#include <exception>
 #include <utility>
 
 CPythonScriptWorker::CPythonScriptWorker(std::unique_ptr<IPythonInvoker> invoker,
@@ -89,6 +91,14 @@ bool CPythonScriptWorker::Stop(bool wait)
   return result;
 }
 
+bool CPythonScriptWorker::RequestStop()
+{
+  Release();
+  // The application thread may be joining us from inside a modal dialog.
+  GetStopWaitEvent().Set();
+  return GetState() < InvokerStateExecutionDone && m_invoker->RequestStop();
+}
+
 void CPythonScriptWorker::Process()
 {
   std::unique_lock<std::mutex> lckdl(m_mutex);
@@ -102,7 +112,21 @@ void CPythonScriptWorker::Process()
     m_restart = false;
     // Not held while the script runs, so that Release() doesn't wait for the run
     lckdl.unlock();
-    m_invoker->Execute(m_script, args);
+    try
+    {
+      m_invoker->Execute(m_script, args);
+    }
+    catch (const std::exception& e)
+    {
+      CLog::Log(LOGERROR, "Python worker {} failed: {}", GetId(), e.what());
+      m_failed = true;
+      return;
+    }
+    catch (...)
+    {
+      m_failed = true;
+      return;
+    }
     lckdl.lock();
 
     if (m_invoker->GetState() != InvokerStateScriptDone)
@@ -115,12 +139,9 @@ void CPythonScriptWorker::Process()
 
 void CPythonScriptWorker::OnExit()
 {
-  m_invoker->onExecutionDone();
-  m_invocationManager.OnExecutionDone(GetId());
-}
-
-void CPythonScriptWorker::OnException()
-{
-  m_invoker->onExecutionFailed();
+  if (m_failed)
+    m_invoker->onExecutionFailed();
+  else
+    m_invoker->onExecutionDone();
   m_invocationManager.OnExecutionDone(GetId());
 }

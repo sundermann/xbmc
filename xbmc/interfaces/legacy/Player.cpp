@@ -57,24 +57,12 @@ namespace XBMCAddon
   {
     iPlayList = static_cast<int>(PLAYLIST::Id::TYPE_MUSIC);
 
-    // now that we're done, register hook me into the system
-    if (languageHook)
-    {
-      DelayedCallGuard dc(languageHook);
-      languageHook->RegisterPlayerCallback(this);
-    }
   }
 
     Player::~Player()
     {
       deallocating();
 
-      // we're shutting down so unregister me.
-      if (languageHook)
-      {
-        DelayedCallGuard dc(languageHook);
-        languageHook->UnregisterPlayerCallback(this);
-      }
     }
 
     void Player::play(const Alternative<String, const PlayList* > & item,

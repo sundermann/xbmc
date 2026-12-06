@@ -16,15 +16,14 @@
 
 #include "ServiceBroker.h"
 #include "Util.h"
-#include "application/Application.h"
 #include "filesystem/SpecialProtocol.h"
 #include "interfaces/AnnouncementManager.h"
 #include "interfaces/AnnouncementV14.h"
 #include "interfaces/legacy/AddonUtils.h"
-#include "interfaces/legacy/CallbackHandler.h"
 #include "interfaces/legacy/Monitor.h"
 #include "interfaces/python/AddonPythonInvoker.h"
 #include "interfaces/python/PythonInvoker.h"
+#include "interfaces/python/bindings/Interpreter.h"
 #include "settings/AdvancedSettings.h"
 #include "settings/SettingsComponent.h"
 #include "utils/JSONVariantWriter.h"
@@ -37,35 +36,7 @@
 
 #include <algorithm>
 #include <chrono>
-#include <condition_variable>
-#include <system_error>
-#include <thread>
 #include <variant>
-
-using namespace std::chrono_literals;
-
-namespace
-{
-// how long to wait for the GIL once Kodi is stopping
-constexpr auto GIL_WAIT = 5s;
-
-struct GilWait
-{
-  std::mutex mutex;
-  std::condition_variable cv;
-  bool started{false};
-  bool done{false};
-  std::optional<bool> keep; // fn's result
-  bool timedOut{false};
-
-  // the GIL is kept until the process exits
-  [[noreturn]] void Park(std::unique_lock<std::mutex>& lock)
-  {
-    while (true)
-      cv.wait(lock);
-  }
-};
-} // namespace
 
 XBPython::XBPython()
 {
@@ -139,30 +110,9 @@ XBPython::~XBPython()
   XBMC_TRACE;
   CServiceBroker::GetAnnouncementManager()->RemoveAnnouncer(this);
 
-  if (Py_IsInitialized())
-  {
-    // Uninitialize() kept the GIL for scripts or interpreters that are left, or it's lost
-    if (m_skipFinalize || m_gilLost)
-      return;
-
-    // Switch to the main interpreter thread before finalizing
-    PyThreadState_Swap(m_mainThreadState);
-
-    // Clear all loaded modules to prevent circular references
-    PyObject* modules = PyImport_GetModuleDict();
-    PyDict_Clear(modules);
-
-    Py_Finalize();
-  }
+  PyEval_RestoreThread(m_mainThreadState);
+  KODI::PYTHON::FinalizeRuntime();
 }
-
-#define LOCK_AND_COPY(type, dest, src) \
-  std::unique_lock lock(src); \
-  src.hadSomethingRemoved = false; \
-  type dest; \
-  dest = src
-
-#define CHECK_FOR_ENTRY(l, v) (l.hadSomethingRemoved ? (std::ranges::find(l, v) != l.end()) : true)
 
 void XBPython::OnVideoLibraryEvent(const ANNOUNCEMENT::VideoLibraryEvent& event)
 {
@@ -202,6 +152,9 @@ void XBPython::OnGUIEvent(const ANNOUNCEMENT::GUIEvent& event)
 
 void XBPython::OnAnnouncement(const ANNOUNCEMENT::Announcement& announcement)
 {
+  const auto* system = std::get_if<ANNOUNCEMENT::SystemEvent>(&announcement);
+  const bool quit = system && std::holds_alternative<ANNOUNCEMENT::EVENT::SYSTEM::Quit>(*system);
+
   IAnnouncer::OnAnnouncement(announcement);
 
   // Temporary: add-ons are given the JSON-RPC v14 notifications; removed with JSON-RPC v15.
@@ -218,8 +171,7 @@ void XBPython::OnAnnouncement(const ANNOUNCEMENT::Announcement& announcement)
   }
 
   // abort once OnQuit is queued, so scripts get it before their abort
-  if (const auto* system = std::get_if<ANNOUNCEMENT::SystemEvent>(&announcement);
-      system && std::holds_alternative<ANNOUNCEMENT::EVENT::SYSTEM::Quit>(*system))
+  if (quit)
     NotifyScriptAborting(nullptr);
 }
 
@@ -227,174 +179,128 @@ void XBPython::OnAnnouncement(const ANNOUNCEMENT::Announcement& announcement)
 void XBPython::OnPlayBackStarted(const CFileItem& file)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackStarted(file);
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackStarted(file);
 }
 
 // message all registered callbacks that we changed stream
 void XBPython::OnAVStarted(const CFileItem& file)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnAVStarted(file);
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnAVStarted(file);
 }
 
 // message all registered callbacks that we changed stream
 void XBPython::OnAVChange()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnAVChange();
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnAVChange();
 }
 
 // message all registered callbacks that we paused playing
 void XBPython::OnPlayBackPaused()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackPaused();
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackPaused();
 }
 
 // message all registered callbacks that we resumed playing
 void XBPython::OnPlayBackResumed()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackResumed();
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackResumed();
 }
 
 // message all registered callbacks that xbmc stopped playing
 void XBPython::OnPlayBackEnded()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackEnded();
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackEnded();
 }
 
 // message all registered callbacks that user stopped playing
 void XBPython::OnPlayBackStopped()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackStopped();
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackStopped();
 }
 
 // message all registered callbacks that playback stopped due to error
 void XBPython::OnPlayBackError()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackError();
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackError();
 }
 
 // message all registered callbacks that playback speed changed (FF/RW)
 void XBPython::OnPlayBackSpeedChanged(int iSpeed)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackSpeedChanged(iSpeed);
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackSpeedChanged(iSpeed);
 }
 
 // message all registered callbacks that player is seeking
 void XBPython::OnPlayBackSeek(int64_t iTime, int64_t seekOffset)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackSeek(iTime, seekOffset);
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackSeek(iTime, seekOffset);
 }
 
 // message all registered callbacks that player chapter seeked
 void XBPython::OnPlayBackSeekChapter(int iChapter)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnPlayBackSeekChapter(iChapter);
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnPlayBackSeekChapter(iChapter);
 }
 
 // message all registered callbacks that next item has been queued
 void XBPython::OnQueueNextItem()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<void*>, tmp, m_vecPlayerCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecPlayerCallbackList, it))
-      ((IPlayerCallback*)it)->OnQueueNextItem();
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  for (auto* callback : m_vecPlayerCallbackList)
+    callback->OnQueueNextItem();
 }
 
 void XBPython::RegisterPythonPlayerCallBack(IPlayerCallback* pCallback)
 {
   XBMC_TRACE;
-  std::unique_lock lock(m_vecPlayerCallbackList);
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
   m_vecPlayerCallbackList.push_back(pCallback);
 }
 
 void XBPython::UnregisterPythonPlayerCallBack(IPlayerCallback* pCallback)
 {
   XBMC_TRACE;
-  std::unique_lock lock(m_vecPlayerCallbackList);
-  PlayerCallbackList::iterator it = m_vecPlayerCallbackList.begin();
-  while (it != m_vecPlayerCallbackList.end())
-  {
-    if (*it == pCallback)
-    {
-      it = m_vecPlayerCallbackList.erase(it);
-      m_vecPlayerCallbackList.hadSomethingRemoved = true;
-    }
-    else
-      ++it;
-  }
+  std::unique_lock lock(m_vecPlayerCallbackListLock);
+  std::erase(m_vecPlayerCallbackList, pCallback);
 }
 
 void XBPython::RegisterPythonMonitorCallBack(XBMCAddon::xbmc::Monitor* pCallback)
 {
   XBMC_TRACE;
-  std::unique_lock lock(m_vecMonitorCallbackList);
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
   m_vecMonitorCallbackList.push_back(pCallback);
   // the script may have been told to stop before it made this Monitor
   if (m_abortedAllInvokers || m_abortedInvokers.contains(pCallback->GetInvokerId()))
@@ -404,117 +310,83 @@ void XBPython::RegisterPythonMonitorCallBack(XBMCAddon::xbmc::Monitor* pCallback
 void XBPython::UnregisterPythonMonitorCallBack(XBMCAddon::xbmc::Monitor* pCallback)
 {
   XBMC_TRACE;
-  std::unique_lock lock(m_vecMonitorCallbackList);
-  MonitorCallbackList::iterator it = m_vecMonitorCallbackList.begin();
-  while (it != m_vecMonitorCallbackList.end())
-  {
-    if (*it == pCallback)
-    {
-      it = m_vecMonitorCallbackList.erase(it);
-      m_vecMonitorCallbackList.hadSomethingRemoved = true;
-    }
-    else
-      ++it;
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  std::erase(m_vecMonitorCallbackList, pCallback);
 }
 
 void XBPython::OnSettingsChanged(const std::string& ID)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
   {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it) && (it->GetId() == ID))
-      it->OnSettingsChanged();
+    if (callback->GetId() == ID)
+      callback->OnSettingsChanged();
   }
 }
 
 void XBPython::OnScreensaverActivated()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnScreensaverActivated();
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnScreensaverActivated();
 }
 
 void XBPython::OnScreensaverDeactivated()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnScreensaverDeactivated();
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnScreensaverDeactivated();
 }
 
 void XBPython::OnDPMSActivated()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnDPMSActivated();
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnDPMSActivated();
 }
 
 void XBPython::OnDPMSDeactivated()
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnDPMSDeactivated();
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnDPMSDeactivated();
 }
 
 void XBPython::OnScanStarted(const std::string& library)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnScanStarted(library);
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnScanStarted(library);
 }
 
 void XBPython::OnScanFinished(const std::string& library)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnScanFinished(library);
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnScanFinished(library);
 }
 
 void XBPython::OnCleanStarted(const std::string& library)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnCleanStarted(library);
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnCleanStarted(library);
 }
 
 void XBPython::OnCleanFinished(const std::string& library)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnCleanFinished(library);
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnCleanFinished(library);
 }
 
 void XBPython::OnNotification(const std::string& sender,
@@ -522,263 +394,58 @@ void XBPython::OnNotification(const std::string& sender,
                               const std::string& data)
 {
   XBMC_TRACE;
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
-  {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-      it->OnNotification(sender, method, data);
-  }
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  for (auto* callback : m_vecMonitorCallbackList)
+    callback->OnNotification(sender, method, data);
 }
 
 void XBPython::Uninitialize()
 {
-  // don't handle any more announcements as most scripts are probably already
-  // stopped and executing a callback on one of their already destroyed classes
-  // would lead to a crash
   CServiceBroker::GetAnnouncementManager()->RemoveAnnouncer(this);
-
-  LOCK_AND_COPY(std::vector<PyElem>, tmpvec, m_vecPyList);
-  m_vecPyList.clear();
-  m_vecPyList.hadSomethingRemoved = true;
-
-  lock.unlock(); //unlock here because the python thread might lock when it exits
-
-  // cleanup threads that are still running
-  tmpvec.clear();
-
-  // callbacks for the stopped scripts can still be queued
-  XBMCAddon::RetardedAsyncCallbackHandler::clearAllPendingCalls();
-
-  // a script that CScriptInvocationManager gave up on keeps its invoker, and a script that
-  // failed can leave its interpreter behind: then keep the GIL from now on, so no further
-  // Python code runs while Kodi exits, and don't finalize Python under them. Scripts not
-  // counted by now are refused in OnScriptInitialized().
-  int scriptsRunning;
-  {
-    std::unique_lock counterLock(m_critSection);
-    if (m_scriptsClosed)
-      return;
-    m_scriptsClosed = true;
-    scriptsRunning = static_cast<int>(m_scriptsStarted.size());
-  }
-  const auto keep = RunWithGil(
-      [scriptsRunning]
-      {
-        for (PyInterpreterState* interp = PyInterpreterState_Head(); interp;
-             interp = PyInterpreterState_Next(interp))
-        {
-          if (interp != PyInterpreterState_Main())
-            return true;
-        }
-        return scriptsRunning > 0;
-      });
-  if (!keep)
-  {
-    CLog::Log(LOGWARNING,
-              "XBPython: could not take the GIL, {} script(s) still running, not finalizing Python",
-              scriptsRunning);
-    m_skipFinalize = true;
-    return;
-  }
-  if (scriptsRunning > 0)
-    CLog::Log(LOGWARNING, "XBPython: {} script(s) still running, not finalizing Python",
-              scriptsRunning);
-  else if (*keep)
-    CLog::Log(LOGWARNING, "XBPython: a script interpreter was not ended, not finalizing Python");
-  m_skipFinalize = *keep;
 }
 
-std::optional<bool> XBPython::RunWithGil(const std::function<bool()>& fn)
+void XBPython::DeferAbortUntilQuit()
 {
-  if (!g_application.IsStopping())
-  {
-    PyThreadState* ts = PyThreadState_New(PyInterpreterState_Main());
-    if (ts == nullptr)
-    {
-      CLog::LogF(LOGERROR, "PyThreadState_New failed");
-      return {};
-    }
-    PyEval_RestoreThread(ts);
-    if (fn())
-      return true;
-    PyThreadState_Clear(ts);
-    PyThreadState_DeleteCurrent();
-    return false;
-  }
-
-  if (m_gilLost)
-    return {};
-
-  // A C call can hold the GIL for good, and there's no timed way to take it, so wait on a
-  // helper thread. A helper that gets the GIL too late keeps it, so the script that held it
-  // doesn't run on while Kodi is torn down. Its thread state is in the main interpreter, which
-  // no script can free. fn only runs while the caller waits for it.
-  auto wait = std::make_shared<GilWait>();
-  try
-  {
-    std::thread(
-        [wait, fn]
-        {
-          PyThreadState* ts = PyThreadState_New(PyInterpreterState_Main());
-          if (ts != nullptr)
-            PyEval_RestoreThread(ts);
-          std::unique_lock lock(wait->mutex);
-          if (ts == nullptr)
-          {
-            wait->done = true;
-            wait->cv.notify_all();
-            return;
-          }
-          if (wait->timedOut)
-            wait->Park(lock);
-          wait->started = true;
-          wait->cv.notify_all();
-          lock.unlock();
-          const bool keep = fn();
-          if (!keep)
-          {
-            PyThreadState_Clear(ts);
-            PyThreadState_DeleteCurrent();
-          }
-          lock.lock();
-          wait->done = true;
-          wait->keep = keep;
-          wait->cv.notify_all();
-          if (keep)
-            wait->Park(lock);
-        })
-        .detach();
-  }
-  catch (const std::system_error& e)
-  {
-    CLog::LogF(LOGERROR, "no thread to take the GIL: {}", e.what());
-    return {};
-  }
-
-  std::unique_lock lock(wait->mutex);
-  if (!wait->cv.wait_for(lock, GIL_WAIT, [&wait] { return wait->started || wait->done; }))
-  {
-    wait->timedOut = true;
-    lock.unlock();
-    // a caller on another thread can still start a helper until this is set; it times out too
-    m_gilLost = true;
-    CLog::Log(LOGERROR, "XBPython: could not take the GIL within {} s, not running any more Python",
-              std::chrono::duration_cast<std::chrono::seconds>(GIL_WAIT).count());
-    return {};
-  }
-  wait->cv.wait(lock, [&wait] { return wait->done; });
-  if (!wait->keep)
-    CLog::LogF(LOGERROR, "PyThreadState_New failed");
-  return wait->keep;
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  m_deferAbortUntilQuit = true;
 }
 
-void XBPython::Process()
+bool XBPython::IsAbortDeferred()
 {
-  PyList tmpvec;
-  std::unique_lock lock(m_vecPyList);
-  for (PyList::iterator it = m_vecPyList.begin(); it != m_vecPyList.end();)
-  {
-    if (it->bDone)
-    {
-      tmpvec.push_back(*it);
-      it = m_vecPyList.erase(it);
-      m_vecPyList.hadSomethingRemoved = true;
-    }
-    else
-      ++it;
-  }
-  lock.unlock();
-
-  //delete scripts which are done
-  tmpvec.clear();
-}
-
-bool XBPython::OnScriptInitialized(CPythonInvoker* invoker)
-{
-  if (invoker == NULL)
-    return false;
-
-  XBMC_TRACE;
-  CLog::Log(LOGDEBUG, "initializing python script");
-  std::unique_lock lock(m_critSection);
-  if (m_scriptsClosed)
-  {
-    CLog::Log(LOGWARNING, "XBPython: Python is shutting down, not starting the script");
-    return false;
-  }
-  m_scriptsStarted.insert(invoker);
-
-  return true;
-}
-
-void XBPython::OnScriptStarted(CPythonInvoker* invoker)
-{
-  if (invoker == NULL)
-    return;
-
-  PyElem inf;
-  inf.id = invoker->GetId();
-  inf.bDone = false;
-  inf.pyThread = invoker;
-  std::unique_lock lock(m_vecPyList);
-  m_vecPyList.push_back(inf);
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  return m_deferAbortUntilQuit && !m_abortedAllInvokers;
 }
 
 void XBPython::NotifyScriptAborting(CPythonInvoker* invoker)
 {
-  XBMC_TRACE;
+  const long id = invoker ? invoker->GetId() : -1;
+  std::unique_lock lock(m_vecMonitorCallbackListLock);
+  // Let the announcement thread queue Player.OnStop and System.OnQuit before waking monitors.
+  if (invoker && m_deferAbortUntilQuit)
+    return;
 
-  long invokerId(-1);
-  {
-    std::unique_lock lock(m_vecMonitorCallbackList);
-    if (invoker != NULL)
-    {
-      invokerId = invoker->GetId();
-      m_abortedInvokers.insert(invokerId);
-    }
-    else
-      m_abortedAllInvokers = true;
-  }
+  if (invoker)
+    m_abortedInvokers.insert(id);
+  else
+    m_abortedAllInvokers = true;
 
-  LOCK_AND_COPY(std::vector<XBMCAddon::xbmc::Monitor*>, tmp, m_vecMonitorCallbackList);
-  for (auto& it : tmp)
+  for (auto* callback : m_vecMonitorCallbackList)
   {
-    if (CHECK_FOR_ENTRY(m_vecMonitorCallbackList, it))
-    {
-      if (invokerId < 0 || it->GetInvokerId() == invokerId)
-        it->AbortNotify();
-    }
+    if (id < 0 || callback->GetInvokerId() == id)
+      callback->AbortNotify();
   }
 }
 
 void XBPython::OnExecutionEnded(CPythonInvoker* invoker)
 {
   {
-    std::unique_lock lock(m_vecMonitorCallbackList);
+    std::unique_lock lock(m_vecMonitorCallbackListLock);
     m_abortedInvokers.erase(invoker->GetId());
   }
-
-  std::unique_lock lock(m_vecPyList);
-  PyList::iterator it = m_vecPyList.begin();
-  while (it != m_vecPyList.end())
-  {
-    if (it->id == invoker->GetId())
-    {
-      if (it->pyThread->IsStopping())
-        CLog::Log(LOGDEBUG, "Python interpreter interrupted by user");
-      else
-        CLog::Log(LOGDEBUG, "Python interpreter stopped");
-      it->bDone = true;
-    }
-    ++it;
-  }
-}
-
-void XBPython::OnScriptFinalized(CPythonInvoker* invoker)
-{
-  XBMC_TRACE;
-  std::unique_lock lock(m_critSection);
-  m_scriptsStarted.erase(invoker);
+  if (invoker->IsStopping())
+    CLog::Log(LOGDEBUG, "Python interpreter interrupted by user");
+  else
+    CLog::Log(LOGDEBUG, "Python interpreter stopped");
 }
 
 void XBPython::PulseGlobalEvent()

@@ -36,6 +36,8 @@ public:
   virtual bool Execute(const std::string& script,
                        const std::vector<std::string>& arguments = std::vector<std::string>());
   virtual bool Stop(bool abort = false);
+  virtual bool RequestStop() { return Stop(false); }
+  virtual bool Interrupt() { return true; }
   virtual bool IsStopping() const;
 
   void SetId(int id) { m_id = id; }

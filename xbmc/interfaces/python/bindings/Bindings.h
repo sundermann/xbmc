@@ -15,7 +15,6 @@
 #include "interfaces/legacy/Exception.h"
 #include "interfaces/legacy/Window.h"
 #include "interfaces/python/InterpreterContext.h"
-#include "interfaces/python/PythonToCppException.h"
 #include "utils/log.h"
 
 #include <memory>
@@ -35,8 +34,7 @@ namespace py = pybind11;
 
 struct BindingCall
 {
-  XBMCAddon::SetInterpreterContextGuard guard{
-      XBMCAddon::InterpreterContext::GetIfExists(PyThreadState_Get()->interp).get()};
+  XBMCAddon::SetInterpreterContextGuard guard{XBMCAddon::InterpreterContext::Get().get()};
 };
 
 inline constexpr py::call_guard<BindingCall> WITH_CONTEXT;
@@ -49,27 +47,23 @@ public:
   {
     if (value)
     {
+      const auto context = XBMCAddon::InterpreterContext::Get();
       value->Acquire();
-      m_value = std::shared_ptr<T>(value, &Release);
-      XBMCAddon::InterpreterContext::GetIfExists(PyThreadState_Get()->interp)
-          ->RegisterAddonClassInstance(value);
+      m_value = std::shared_ptr<T>(value,
+                                   [context](T* object)
+                                   {
+                                     context->UnregisterAddonClassInstance(object);
+                                     if constexpr (std::is_base_of_v<XBMCAddon::xbmcgui::Window, T>)
+                                       object->dispose();
+                                     object->Release();
+                                   });
+      context->RegisterAddonClassInstance(value);
     }
   }
 
   T* get() const { return m_value.get(); }
 
 private:
-  static void Release(T* value)
-  {
-    if (!value)
-      return;
-    XBMCAddon::InterpreterContext::GetIfExists(PyThreadState_Get()->interp)
-        ->UnregisterAddonClassInstance(value);
-    if constexpr (std::is_base_of_v<XBMCAddon::xbmcgui::Window, T>)
-      value->dispose();
-    value->Release();
-  }
-
   std::shared_ptr<T> m_value;
 };
 } // namespace KODI::PYTHON
@@ -290,25 +284,17 @@ decltype(auto) CallbackArgument(T&& value)
 template<typename Class, typename... Args>
 bool CallOverride(const Class* self, const char* name, Args&&... args)
 {
-  try
+  // Add-ons can override callbacks per instance.
+  const py::object instance = py::cast(self, py::return_value_policy::reference);
+  const py::function method = py::getattr(instance, name);
+  if (PyMethod_Check(method.ptr()) && PyMethod_GET_SELF(method.ptr()) == instance.ptr())
   {
-    // Add-ons can override callbacks per instance.
-    const py::object instance = py::cast(self, py::return_value_policy::reference);
-    const py::function method = py::getattr(instance, name);
-    if (PyMethod_Check(method.ptr()) && PyMethod_GET_SELF(method.ptr()) == instance.ptr())
-    {
-      const py::function base = py::getattr(py::type::of<Class>(), name);
-      if (PyMethod_GET_FUNCTION(method.ptr()) == base.cpp_function().ptr())
-        return false;
-    }
+    const py::function base = py::getattr(py::type::of<Class>(), name);
+    if (PyMethod_GET_FUNCTION(method.ptr()) == base.cpp_function().ptr())
+      return false;
+  }
 
-    method(CallbackArgument(std::forward<Args>(args))...);
-    return true;
-  }
-  catch (py::error_already_set& e)
-  {
-    e.restore();
-    throw PythonBindings::PythonToCppException();
-  }
+  method(CallbackArgument(std::forward<Args>(args))...);
+  return true;
 }
 } // namespace KODI::PYTHON

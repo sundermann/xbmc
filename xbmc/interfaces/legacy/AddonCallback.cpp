@@ -7,8 +7,15 @@
  */
 #include "AddonCallback.h"
 
+#include "interfaces/python/InterpreterContext.h"
+
 namespace XBMCAddon
 {
+AddonCallback::AddonCallback()
+  : m_callbackThread(languageHook ? InterpreterContext::CurrentThreadId() : 0)
+{
+}
+
   // need a place to put the vtab
   AddonCallback::~AddonCallback() = default;
 
@@ -16,10 +23,10 @@ namespace XBMCAddon
   {
     if (callback)
     {
-      if (hasHandler())
-        handler->invokeCallback(callback);
+      if (languageHook)
+        languageHook->QueueCallback(callback, m_callbackThread);
       else
-        callback->executeCallback();
+        AddonClass::Ref<Callback>(callback)->executeCallback();
     }
   }
 }

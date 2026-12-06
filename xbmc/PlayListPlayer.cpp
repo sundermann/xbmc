@@ -332,6 +332,10 @@ bool CPlayListPlayer::Play(int iSong,
                            bool bAutoPlay /* = false */,
                            bool bPlayPrevious /* = false */)
 {
+  // PlayFile() refuses every item while stopping, which would mark them all unplayable
+  if (g_application.IsStopping())
+    return false;
+
   if (m_iCurrentPlayList == Id::TYPE_NONE)
     return false;
 

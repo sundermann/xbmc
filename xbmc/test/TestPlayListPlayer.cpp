@@ -9,6 +9,7 @@
 #include "FileItem.h"
 #include "GUIUserMessages.h"
 #include "PlayListPlayer.h"
+#include "application/Application.h"
 #include "guilib/GUIMessage.h"
 #include "playlists/PlayList.h"
 
@@ -111,4 +112,18 @@ TEST_F(TestPlayListPlayer, ClearingTheCurrentPlaylistKeepsThePlaybackStartedStat
   EXPECT_EQ(-1, player.GetCurrentItemIdx());
   EXPECT_TRUE(player.PlaybackStarted());
   EXPECT_EQ(PLAYLIST::Id::TYPE_VIDEO, player.GetCurrentPlaylist());
+}
+
+TEST_F(TestPlayListPlayer, PlayWhileStoppingLeavesTheItemsPlayable)
+{
+  TestablePlayListPlayer player;
+  player.SetCurrentPlaylist(PLAYLIST::Id::TYPE_VIDEO);
+  FillWithTwoItems(player, PLAYLIST::Id::TYPE_VIDEO);
+
+  g_application.m_bStop = true;
+  const bool started = player.Play(0, "");
+  g_application.m_bStop = false;
+
+  EXPECT_FALSE(started);
+  EXPECT_EQ(2, player.GetPlaylist(PLAYLIST::Id::TYPE_VIDEO).GetPlayable());
 }
