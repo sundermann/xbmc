@@ -10,8 +10,9 @@
 
 #include "AddonClass.h"
 #include "CallbackFunction.h"
-#include "CallbackHandler.h"
 #include "interfaces/python/InterpreterContext.h"
+
+#include <cstdint>
 
 namespace XBMCAddon
 {
@@ -23,21 +24,14 @@ namespace XBMCAddon
   class AddonCallback : public AddonClass
   {
   protected:
-    AddonClass::Ref<CallbackHandler> handler;
+    AddonCallback();
 
-    bool hasHandler() { return handler.isNotNull(); }
-
-    inline AddonCallback() : handler(NULL)
-    {
-      // if there is a InterpreterContext, it should be set already.
-      if (languageHook != NULL)
-        setHandler(languageHook->GetCallbackHandler());
-    }
   public:
-
     ~AddonCallback() override;
-
-    inline void setHandler(CallbackHandler* _handler) { handler = _handler; }
     void invokeCallback(Callback* callback);
+    uint64_t GetCallbackThread() const { return m_callbackThread; }
+
+  private:
+    const uint64_t m_callbackThread;
   };
 }

@@ -12,27 +12,31 @@
 
 namespace XBMCAddon
 {
-  /**
+/**
    * <p>This is the parent class for the class templates that hold
    *   a callback. A callback is essentially a templatized
    *   functor (functoid?) for a call to a member function.</p>
    *
-   * <p>This class combined with the attending CallbackHandlers should make
+   * <p>This class combined with the interpreter callback queue should make
    *  sure that the AddonClass isn't in the midst of deallocating when
    *  the callback executes. In this way the Callback class acts as
    *  a weak reference.</p>
    */
-  class Callback : public AddonClass
+class Callback : public AddonClass
+{
+protected:
+  AddonClass* addonClassObject;
+  explicit Callback(AddonClass* _object) : addonClassObject(_object) { XBMC_TRACE; }
+
+public:
+  virtual void executeCallback() = 0;
+  ~Callback() override;
+
+  AddonClass* getObject()
   {
-  protected:
-    AddonClass* addonClassObject;
-    explicit Callback(AddonClass* _object) : addonClassObject(_object) { XBMC_TRACE; }
-
-  public:
-    virtual void executeCallback() = 0;
-    ~Callback() override;
-
-    AddonClass* getObject() { XBMC_TRACE; return addonClassObject; }
+    XBMC_TRACE;
+    return addonClassObject;
+  }
   };
 
   struct cb_null_type {};

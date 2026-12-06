@@ -16,12 +16,16 @@
 #include "addons/addoninfo/AddonType.h"
 #include "interfaces/generic/PythonScriptWorker.h"
 #include "interfaces/generic/ScriptRunner.h"
+#include "messaging/ApplicationMessenger.h"
+#include "threads/SingleLock.h"
 #include "threads/SystemClock.h"
 #include "utils/FileUtils.h"
 #include "utils/StringUtils.h"
 #include "utils/URIUtils.h"
 #include "utils/XTimeUtils.h"
 #include "utils/log.h"
+#include "windowing/GraphicContext.h"
+#include "windowing/WinSystem.h"
 
 #ifdef HAS_PYTHON
 #include "interfaces/python/AddonPythonInvoker.h"
@@ -32,10 +36,14 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
+#include <system_error>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -44,10 +52,8 @@ using namespace std::chrono_literals;
 
 namespace
 {
-// how long Uninitialize() waits for scripts it asked to stop
-constexpr auto SCRIPT_STOP_TIMEOUT = 5s;
-// and for those that stop() already gave 5 s and SystemExit
 constexpr auto SCRIPT_STOP_GRACE = 1s;
+constexpr auto SCRIPT_STOP_TIMEOUT = 5s;
 
 //! \brief Whether \p addon needs \p addonId, directly or through the add-ons it needs.
 bool DependsOn(const ADDON::IAddon& addon, const std::string& addonId, std::set<std::string>& seen)
@@ -79,93 +85,145 @@ CScriptInvocationManager& CScriptInvocationManager::GetInstance()
 
 void CScriptInvocationManager::Process()
 {
-  std::unique_lock lock(m_critSection);
-  // go through all active threads and find and remove all which are done
-  std::erase_if(m_scripts,
-                [&paths = m_scriptPaths](const auto& it)
-                {
-                  const auto& [key, script] = it;
-                  if (!script.done)
-                    return false;
-                  // Only this run's: other runs of the script can still be running
-                  const auto [first, last] = paths.equal_range(script.script);
-                  if (const auto path = std::find_if(first, last, [id = key](const auto& entry)
-                                                     { return entry.second == id; });
-                      path != last)
-                    paths.erase(path);
-                  return true;
-                });
+  std::vector<std::shared_ptr<CPythonScriptWorker>> finished;
+  {
+    std::unique_lock lock(m_critSection);
+    std::erase_if(m_scripts,
+                  [this, &finished](const auto& entry)
+                  {
+                    const auto& [id, script] = entry;
+                    if (!script.done)
+                      return false;
 
-  ReleaseRetiredThreads();
+                    // Other runs of this same script can still be active.
+                    const auto [first, last] = m_scriptPaths.equal_range(script.script);
+                    const auto path =
+                        std::find_if(first, last, [id](const auto& p) { return p.second == id; });
+                    if (path != last)
+                      m_scriptPaths.erase(path);
 
-#ifdef HAS_PYTHON
-  if (m_python)
-    m_python->Process();
-#endif
+                    finished.push_back(script.thread);
+                    return true;
+                  });
+    ReleaseRetiredThreads();
+  }
 }
 
-void CScriptInvocationManager::Uninitialize()
+void CScriptInvocationManager::BeginShutdown()
 {
   std::unique_lock lock(m_critSection);
+  m_accepting = false;
+  m_released.notify_all();
+}
 
-  // execute Process() once more to handle the remaining scripts
-  Process();
-
-  // it is safe to release early, thread must be in m_scripts too
-  m_reusableThreads.clear();
-
-  // make sure all scripts are done
-  std::vector<RunningScript> tempList;
-  std::ranges::transform(m_scripts, std::back_inserter(tempList),
-                         [](const auto& script) { return script.second; });
-
-  m_scripts.clear();
-  m_scriptPaths.clear();
-
-  // we can leave the lock now
-  lock.unlock();
-
-  // A forgotten script is no longer running; wake its waiters in WaitForScript's lock order.
+void CScriptInvocationManager::Uninitialize(const std::function<void()>& onTimeout)
+{
+  std::vector<RunningScript> scripts;
+#ifdef HAS_PYTHON
+  XBPython* python;
+#endif
   {
-    std::lock_guard waitLock(m_waitMutex);
-    m_scriptDoneCv.notify_all();
+    std::unique_lock lock(m_critSection);
+    BeginShutdown();
+#ifdef HAS_PYTHON
+    python = std::exchange(m_python, nullptr);
+#endif
+    for (const auto& [id, run] : m_scripts)
+      scripts.push_back(run);
+    m_reusableThreads.clear();
   }
 
-  // finally stop and remove the finished threads but we do it outside of any
-  // locks in case of any callbacks from the stop or destruction logic of
-  // CPythonScriptWorker or its invoker
-  std::ranges::for_each(tempList,
-                        [](auto& val)
-                        {
-                          if (!val.done)
-                            val.thread->Stop(false);
-                        });
+  // A modal dialog can still hold the graphics lock when a script needs it for cleanup.
+  std::optional<CSingleExit> exitGfx;
+  if (auto* winSystem = CServiceBroker::GetWinSystem())
+    exitGfx.emplace(winSystem->GetGfxContext());
 
-  // a script that catches SystemExit or blocks in a call that never returns would keep
-  // Kodi from exiting, so don't wait for it forever
-  XbmcThreads::EndTime<> timeout(SCRIPT_STOP_TIMEOUT);
-  XbmcThreads::EndTime<> grace(SCRIPT_STOP_GRACE);
-  std::ranges::for_each(tempList,
-                        [&timeout, &grace](auto& val)
-                        {
-                          const auto& end =
-                              val.thread->GetState() == InvokerStateFailed ? grace : timeout;
-                          if (val.done || val.thread->WaitForExit(end.GetTimeLeft()))
-                            return;
-                          CLog::Log(LOGERROR,
-                                    "CScriptInvocationManager: script {} did not stop, not "
-                                    "waiting for it",
-                                    val.script);
-                          // never released: destroying the thread would join it
-                          new std::shared_ptr<CPythonScriptWorker>(val.thread);
-                        });
+  XbmcThreads::EndTime<> deadline(SCRIPT_STOP_TIMEOUT);
+  std::optional<XbmcThreads::EndTime<>> grace;
+  std::vector<std::future<void>> interrupts;
+  bool interrupted = false;
+  for (auto& run : scripts)
+  {
+    if (!run.done)
+      run.thread->RequestStop();
+  }
 
-  lock.lock();
+  for (auto& run : scripts)
+  {
+    while (!run.thread->WaitForExit(std::min(deadline.GetTimeLeft(), 15ms)))
+    {
+      if (deadline.IsTimePast())
+      {
+        for (auto& pending : scripts)
+        {
+          if (!pending.thread->WaitForExit(0ms))
+            CLog::Log(LOGFATAL, "Python add-on '{}' did not stop ({}); terminating Kodi",
+                      pending.addonId, pending.script);
+        }
+        if (onTimeout)
+        {
+          try
+          {
+            onTimeout();
+          }
+          catch (...)
+          {
+            CLog::Log(LOGERROR, "The shutdown action failed");
+          }
+        }
+        // Unwinding would tear down services that a live script can still be using.
+        std::_Exit(EXIT_FAILURE);
+      }
 
-  tempList.clear();
-
+      // Give scripts the grace period once their monitors have been signalled.
+      if (!grace)
+      {
 #ifdef HAS_PYTHON
-  if (auto* python = std::exchange(m_python, nullptr))
+        if (!python || !python->IsAbortDeferred())
+#endif
+          grace.emplace(SCRIPT_STOP_GRACE);
+      }
+      else if (!interrupted && grace->IsTimePast())
+      {
+        interrupted = true;
+        // Taking a script's GIL may block. Keep servicing messages and the shutdown deadline.
+        for (auto& pending : scripts)
+        {
+          if (pending.thread->WaitForExit(0ms))
+            continue;
+          try
+          {
+            interrupts.emplace_back(
+                std::async(std::launch::async, &CPythonScriptWorker::Interrupt, pending.thread));
+          }
+          catch (const std::system_error& error)
+          {
+            CLog::Log(LOGERROR, "Could not interrupt Python add-on '{}': {}", pending.addonId,
+                      error.what());
+          }
+        }
+      }
+
+      if (const auto messenger = CServiceBroker::GetAppMessenger();
+          messenger && messenger->IsProcessThread())
+      {
+        messenger->ProcessWindowMessages();
+        messenger->ProcessMessages();
+      }
+    }
+  }
+
+  interrupts.clear();
+  {
+    // ExecuteSync treats a missing script as finished and may immediately read its result.
+    std::lock_guard waitLock(m_waitMutex);
+    std::unique_lock lock(m_critSection);
+    m_scripts.clear();
+    m_scriptPaths.clear();
+    m_scriptDoneCv.notify_all();
+  }
+#ifdef HAS_PYTHON
+  if (python)
     python->Uninitialize();
 #endif
 }
@@ -174,12 +232,13 @@ void CScriptInvocationManager::SetPython(XBPython* python)
 {
   std::unique_lock lock(m_critSection);
   m_python = python;
+  m_accepting = true;
 }
 
 bool CScriptInvocationManager::HasPythonInvoker(const std::string& script) const
 {
   std::unique_lock lock(m_critSection);
-  return (m_python || m_testInvokerFactory) &&
+  return m_accepting && (m_python || m_testInvokerFactory) &&
          StringUtils::EqualsNoCase(URIUtils::GetExtension(script), ".py");
 }
 
@@ -188,6 +247,8 @@ void CScriptInvocationManager::SetInvokerFactoryForTesting(
 {
   std::unique_lock lock(m_critSection);
   m_testInvokerFactory = std::move(factory);
+  if (m_testInvokerFactory)
+    m_accepting = true;
 }
 
 void CScriptInvocationManager::ReleaseReusableThreads(const std::string& script)
@@ -255,7 +316,7 @@ int CScriptInvocationManager::GetReusablePluginHandle(const std::string& script)
   // of its affinity, and for a moment while a run finishes once released
   auto finishedBy{std::chrono::steady_clock::now() + FINISHING_WAIT};
   bool boundIsSlow{false};
-  while (true)
+  while (m_accepting)
   {
     ReleaseReusableThreads(script);
     const auto bound{std::ranges::find_if(m_reusableThreads,
@@ -290,6 +351,9 @@ int CScriptInvocationManager::GetReusablePluginHandle(const std::string& script)
       return -1;
     m_released.wait_for(lock, RELEASE_POLL);
   }
+
+  if (!m_accepting)
+    return -1;
 
   // Else a free thread no affinity is bound to, bound to the run's unless its own is in use, or,
   // for a run that doesn't wait for its own, one bound to another affinity, borrowed for the run
@@ -429,6 +493,8 @@ int CScriptInvocationManager::ExecuteAsync(const std::string& script,
   }
 
   std::unique_lock lock(m_critSection);
+  if (!m_accepting)
+    return -1;
   ReleaseReusableThreads(script);
 
   if (!invoker)
@@ -504,7 +570,7 @@ int CScriptInvocationManager::ExecuteAsync(const std::string& script,
                                  .claimedAt = std::chrono::steady_clock::now()});
   }
 
-  RunningScript thread = {invokerThread, script, false};
+  RunningScript thread = {invokerThread, script, addon ? addon->ID() : std::string{}, false};
   m_scripts.insert(std::make_pair(invokerThread->GetId(), thread));
   m_scriptPaths.insert(std::make_pair(script, invokerThread->GetId()));
   invokerThread->Execute(addon, arguments);
@@ -554,17 +620,22 @@ bool CScriptInvocationManager::Stop(int scriptId, bool wait /* = false */)
   if (scriptId < 0)
     return false;
 
-  std::shared_ptr<CPythonScriptWorker> invokerThread;
+  std::shared_ptr<CPythonScriptWorker> worker;
+  bool stopping;
   {
     std::unique_lock lock(m_critSection);
-    invokerThread = GetRunningScript(scriptId).thread;
+    worker = GetRunningScript(scriptId).thread;
+    stopping = !m_accepting;
   }
-  if (invokerThread == nullptr)
+
+  if (!worker)
     return false;
 
+  if (stopping)
+    return worker->RequestStop();
   // Stop() can wait for the script thread, which needs m_critSection in
   // OnExecutionDone, so it must not run with the lock held.
-  return invokerThread->Stop(wait);
+  return worker->Stop(wait);
 }
 
 void CScriptInvocationManager::StopRunningScripts(bool wait /* = false */)
@@ -582,15 +653,6 @@ void CScriptInvocationManager::StopRunningScripts(bool wait /* = false */)
 
   for (const int id : running)
     Stop(id, wait);
-}
-
-void CScriptInvocationManager::NotifyAllScriptsAborting()
-{
-#ifdef HAS_PYTHON
-  std::unique_lock lock(m_critSection);
-  if (m_python)
-    m_python->NotifyScriptAborting(nullptr);
-#endif
 }
 
 bool CScriptInvocationManager::Stop(const std::string &scriptPath, bool wait /* = false */)

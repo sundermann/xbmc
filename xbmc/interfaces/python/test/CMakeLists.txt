@@ -1,5 +1,6 @@
 if(TARGET ${APP_NAME_LC}::Python)
   set(SOURCES TestPythonBindings.cpp
+              TestPythonRuntime.cpp
               TestWindowControls.cpp
               TestWindowGetControl.cpp)
 

@@ -13,12 +13,16 @@
 #include <array>
 #include <string>
 
+class CEvent;
+
 namespace KODI
 {
 namespace MESSAGING
 {
 namespace HELPERS
 {
+
+CEvent* GetDialogStopEvent();
 
 enum class DialogResponse : int
 {

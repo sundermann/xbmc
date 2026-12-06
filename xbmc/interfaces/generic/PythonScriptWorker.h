@@ -42,6 +42,8 @@ public:
   void Release();
   void Execute(const ADDON::AddonPtr& addon, const std::vector<std::string>& arguments);
   bool Stop(bool wait);
+  bool RequestStop();
+  void Interrupt() { m_invoker->Interrupt(); }
   //! Whether a run given to it is yet to start
   bool RunPending() const { return m_restart; }
 
@@ -58,7 +60,6 @@ public:
 protected:
   void Process() override;
   void OnExit() override;
-  void OnException() override;
 
 private:
   const std::unique_ptr<IPythonInvoker> m_invoker;
@@ -75,4 +76,5 @@ private:
   std::atomic<bool> m_restart{false};
   //! Read by the manager as its last run ends
   std::atomic<bool> m_reusable{false};
+  bool m_failed{false};
 };

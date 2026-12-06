@@ -323,16 +323,15 @@ void CServiceManager::DeinitStageOne()
 
   init_level = 0;
 
+#ifdef HAS_PYTHON
+  CScriptInvocationManager::GetInstance().Uninitialize();
+#endif
+
   m_network.reset();
   m_playlistPlayer.reset();
   m_slideShowDelegator.reset();
 #ifdef HAS_PYTHON
-  CScriptInvocationManager::GetInstance().Uninitialize();
-  // a script left running can still call into it from its own thread
-  if (m_XBPython->IsPythonLeftRunning())
-    static_cast<void>(m_XBPython.release());
-  else
-    m_XBPython.reset();
+  m_XBPython.reset();
 #endif
 
   m_Platform->DeinitStageOne();

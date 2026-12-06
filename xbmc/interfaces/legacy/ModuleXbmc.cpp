@@ -120,11 +120,20 @@ namespace XBMCAddon
         }
       }
 
-      if (wait)
-        CServiceBroker::GetAppMessenger()->SendMsg(TMSG_EXECUTE_BUILT_IN, -1, -1, nullptr,
-                                                   function);
-      else
+      if (!wait)
+      {
         CServiceBroker::GetAppMessenger()->PostMsg(TMSG_EXECUTE_BUILT_IN, -1, -1, nullptr,
+                                                   function);
+        return;
+      }
+
+      DelayedCallGuard guard;
+      const auto* context = guard.getInterpreterContext();
+      if (auto* stop = context ? context->GetStopWaitEvent() : nullptr)
+        CServiceBroker::GetAppMessenger()->SendMsgAbortable(TMSG_EXECUTE_BUILT_IN, -1, -1, nullptr,
+                                                            *stop, function);
+      else
+        CServiceBroker::GetAppMessenger()->SendMsg(TMSG_EXECUTE_BUILT_IN, -1, -1, nullptr,
                                                    function);
     }
 
@@ -159,8 +168,14 @@ namespace XBMCAddon
             nextSleep = 100; // only sleep for 100 millis
           KODI::TIME::Sleep(std::chrono::milliseconds(nextSleep));
         }
-        if (lh != NULL)
+        if (lh)
+        {
+          // Check before draining callbacks so a concurrent quit cannot leave OnQuit queued.
+          const bool stop = lh->ShouldAbortSleep();
           lh->MakePendingCalls();
+          if (stop)
+            return;
+        }
       }
     }
 

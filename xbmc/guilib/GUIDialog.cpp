@@ -15,8 +15,8 @@
 #include "ServiceBroker.h"
 #include "input/actions/Action.h"
 #include "messaging/ApplicationMessenger.h"
+#include "messaging/helpers/DialogHelper.h"
 #include "threads/SingleLock.h"
-#include "threads/Thread.h"
 #include "utils/TimeUtils.h"
 #include "windowing/WinSystem.h"
 
@@ -200,14 +200,13 @@ void CGUIDialog::Open(bool bProcessRenderLoop, const std::string& param /* = "" 
     // make sure graphics lock is not held
     CSingleExit leaveIt(CServiceBroker::GetWinSystem()->GetGfxContext());
     // another thread may be waiting for this one to stop, e.g. a player being closed
-    if (CThread* thread = CThread::GetCurrentThread(); thread)
+    if (auto* stop = KODI::MESSAGING::HELPERS::GetDialogStopEvent())
     {
       // not owned: deleted windows are freed on the app thread, after this message
       std::shared_ptr<void> dialog(this, [](void*) {});
-      CServiceBroker::GetAppMessenger()->SendMsgAbortable(TMSG_GUI_DIALOG_OPEN, -1,
-                                                          bProcessRenderLoop, std::move(dialog),
-                                                          thread->GetStopWaitEvent(), param);
-      if (thread->GetStopWaitEvent().Signaled())
+      CServiceBroker::GetAppMessenger()->SendMsgAbortable(
+          TMSG_GUI_DIALOG_OPEN, -1, bProcessRenderLoop, std::move(dialog), *stop, param);
+      if (stop->Signaled())
         m_abandoned = true;
     }
     else
