@@ -564,6 +564,10 @@ bool CAddonInfoBuilder::ParseXML(const AddonInfoPtr& addon,
       if (element && element->GetText() != nullptr)
         addon->AddExtraInfo("reuselanguageinvoker", element->GetText());
 
+      element = child->FirstChildElement("requires-shared-gil");
+      if (element && element->BoolText())
+        addon->AddExtraInfo("requires-shared-gil", "true");
+
       /* Parse addon.xml "<size">...</size>" */
       element = child->FirstChildElement("size");
       if (element && element->GetText() != nullptr)

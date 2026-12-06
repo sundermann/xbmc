@@ -8,6 +8,8 @@
 
 #include "Interpreter.h"
 
+#include "interfaces/generic/IPythonInvoker.h"
+
 #include <pybind11/embed.h>
 #include <pybind11/subinterpreter.h>
 
@@ -15,7 +17,7 @@ namespace KODI::PYTHON
 {
 namespace
 {
-constexpr PyInterpreterConfig SCRIPT_CONFIG{
+constexpr PyInterpreterConfig SHARED_GIL_CONFIG{
     .use_main_obmalloc = 1,
     .allow_fork = 1,
     .allow_exec = 1,
@@ -24,15 +26,30 @@ constexpr PyInterpreterConfig SCRIPT_CONFIG{
     .check_multi_interp_extensions = 0,
     .gil = PyInterpreterConfig_SHARED_GIL,
 };
+constexpr PyInterpreterConfig OWN_GIL_CONFIG{
+    .use_main_obmalloc = 0,
+    .allow_fork = 0,
+    .allow_exec = 0,
+    .allow_threads = 1,
+    .allow_daemon_threads = 0,
+    .check_multi_interp_extensions = 1,
+    .gil = PyInterpreterConfig_OWN_GIL,
+};
 }
 
 struct Interpreter::State
 {
-  pybind11::subinterpreter interpreter{pybind11::subinterpreter::create(SCRIPT_CONFIG)};
+  explicit State(InterpreterMode mode)
+    : interpreter(pybind11::subinterpreter::create(
+          mode == InterpreterMode::OWN_GIL ? OWN_GIL_CONFIG : SHARED_GIL_CONFIG))
+  {
+  }
+
+  pybind11::subinterpreter interpreter;
   pybind11::subinterpreter_thread_state thread{interpreter};
 };
 
-Interpreter::Interpreter() : m_state(std::make_unique<State>())
+Interpreter::Interpreter(InterpreterMode mode) : m_state(std::make_unique<State>(mode))
 {
 }
 

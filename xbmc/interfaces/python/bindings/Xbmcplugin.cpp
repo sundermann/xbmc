@@ -14,7 +14,7 @@ using namespace XBMCAddon;
 using namespace XBMCAddon::xbmcplugin;
 using namespace KODI::PYTHON;
 
-PYBIND11_MODULE(xbmcplugin, m, py::multiple_interpreters::shared_gil())
+PYBIND11_MODULE(xbmcplugin, m, py::multiple_interpreters::per_interpreter_gil())
 {
   InitializeModule(m);
   py::module_::import("xbmcgui");

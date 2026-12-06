@@ -133,7 +133,7 @@ bool CPythonInvoker::execute(const std::string& script, std::vector<std::wstring
   const bool newInterpreter = !m_interpreter;
   if (newInterpreter)
   {
-    m_interpreter = std::make_unique<KODI::PYTHON::Interpreter>();
+    m_interpreter = std::make_unique<KODI::PYTHON::Interpreter>(GetMode());
     std::unique_lock lock(m_critical);
     m_threadState = m_interpreter->GetThreadState();
   }
@@ -334,6 +334,7 @@ InvokerState CPythonInvoker::ExecuteActive(const std::string& script,
     // if it failed with an exception we already logged the details
     if (!failed)
     {
+      const bool importError = PyErr_ExceptionMatches(PyExc_ImportError);
       PythonBindings::PythonToCppException* e = NULL;
       if (PythonBindings::PythonToCppException::ParsePythonException(exceptionType, exceptionValue,
                                                                      exceptionTraceback))
@@ -344,6 +345,14 @@ InvokerState CPythonInvoker::ExecuteActive(const std::string& script,
 
       e->LogThrowMessage();
       delete e;
+
+      if (GetMode() == KODI::PYTHON::InterpreterMode::OWN_GIL && importError &&
+          exceptionValue.find("does not support loading in subinterpreters") != std::string::npos)
+        CLog::Log(LOGERROR,
+                  "Python add-on '{}': the native extension requires the shared GIL. Set "
+                  "<requires-shared-gil>true</requires-shared-gil> in the add-on or Python module "
+                  "dependency's metadata.",
+                  m_addon->ID());
     }
 
     onError(exceptionType, exceptionValue, exceptionTraceback);

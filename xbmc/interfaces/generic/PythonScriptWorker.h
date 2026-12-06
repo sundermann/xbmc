@@ -31,6 +31,7 @@ public:
   int GetId() const { return m_invoker->GetId(); }
   const ADDON::AddonPtr& GetAddon() const { return m_addon; }
   InvokerState GetState() const { return m_invoker->GetState(); }
+  KODI::PYTHON::InterpreterMode GetMode() const { return m_invoker->GetMode(); }
 
   bool Reuseable(const std::string& script) const
   {

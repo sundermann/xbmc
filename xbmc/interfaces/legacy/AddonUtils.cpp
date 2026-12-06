@@ -41,7 +41,7 @@ namespace XBMCAddonUtils
       m_languageHook->DelayedCallClose();
   }
 
-  static char defaultImage[1024];
+  static thread_local char defaultImage[1024];
 
   const char *getDefaultImage(const char* cControlType, const char* cTextureType)
   {

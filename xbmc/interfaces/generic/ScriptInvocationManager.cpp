@@ -67,6 +67,29 @@ bool DependsOn(const ADDON::IAddon& addon, const std::string& addonId, std::set<
                                       DependsOn(*next, addonId, seen);
                              });
 }
+
+#if defined(HAS_PYTHON) && !defined(TARGET_WASM)
+bool RequiresSharedGil(const ADDON::AddonPtr& addon, std::set<std::string>& visited)
+{
+  if (!visited.insert(addon->ID()).second)
+    return false;
+
+  const auto flag = addon->ExtraInfo().find("requires-shared-gil");
+  if (flag != addon->ExtraInfo().end() && flag->second == "true")
+    return true;
+
+  for (const auto& dependency : addon->GetDependencies())
+  {
+    ADDON::AddonPtr module;
+    if (CServiceBroker::GetAddonMgr().GetAddon(dependency.id, module,
+                                               ADDON::AddonType::SCRIPT_MODULE,
+                                               ADDON::OnlyEnabled::CHOICE_YES) &&
+        RequiresSharedGil(module, visited))
+      return true;
+  }
+  return false;
+}
+#endif
 } // namespace
 
 CScriptInvocationManager::~CScriptInvocationManager()
@@ -482,6 +505,17 @@ int CScriptInvocationManager::ExecuteAsync(const std::string& script,
     return -1;
   }
 
+  using KODI::PYTHON::InterpreterMode;
+  InterpreterMode mode = InterpreterMode::SHARED_GIL;
+#if defined(HAS_PYTHON) && !defined(TARGET_WASM)
+  if (m_useOwnGil && addon)
+  {
+    std::set<std::string> visited;
+    if (!RequiresSharedGil(addon, visited))
+      mode = InterpreterMode::OWN_GIL;
+  }
+#endif
+
   std::unique_lock lock(m_critSection);
   if (!m_accepting)
     return -1;
@@ -494,13 +528,14 @@ int CScriptInvocationManager::ExecuteAsync(const std::string& script,
 
     const auto kept =
         std::ranges::find_if(m_reusableThreads,
-                             [&script, pluginHandle](const ReusableThread& reusable)
+                             [&script, pluginHandle, mode](const ReusableThread& reusable)
                              {
                                const bool available =
                                    pluginHandle >= 0
                                        ? reusable.claimed && reusable.pluginHandle == pluginHandle
                                        : !reusable.claimed && reusable.affinity == 0;
                                return available && !reusable.retired &&
+                                      reusable.thread->GetMode() == mode &&
                                       reusable.thread->Reuseable(script);
                              });
     if (kept != m_reusableThreads.end())
@@ -520,6 +555,8 @@ int CScriptInvocationManager::ExecuteAsync(const std::string& script,
     if (!invoker)
       return -1;
   }
+
+  invoker->SetMode(mode);
 
   // A thread claimed with this handle that couldn't run the script again goes, so that no two
   // threads kept share a handle

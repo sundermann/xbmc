@@ -17,6 +17,15 @@
 
 class CPythonScriptWorker;
 
+namespace KODI::PYTHON
+{
+enum class InterpreterMode
+{
+  SHARED_GIL,
+  OWN_GIL
+};
+} // namespace KODI::PYTHON
+
 typedef enum
 {
   InvokerStateUninitialized,
@@ -44,6 +53,8 @@ public:
   int GetId() const { return m_id; }
   const ADDON::AddonPtr& GetAddon() const { return m_addon; }
   void SetAddon(const ADDON::AddonPtr& addon) { m_addon = addon; }
+  void SetMode(KODI::PYTHON::InterpreterMode mode) { m_mode = mode; }
+  KODI::PYTHON::InterpreterMode GetMode() const { return m_mode; }
   InvokerState GetState() const { return m_state; }
   bool IsActive() const;
   bool IsRunning() const;
@@ -64,6 +75,7 @@ protected:
 
 private:
   int m_id = -1;
+  KODI::PYTHON::InterpreterMode m_mode{KODI::PYTHON::InterpreterMode::SHARED_GIL};
   //! Set by the thread running the script, and read by others as it runs
   std::atomic<InvokerState> m_state{InvokerStateUninitialized};
 };

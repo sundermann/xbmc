@@ -9,6 +9,7 @@
   <extension point="xbmc.python.module"
              library="lib" />
   <extension point="xbmc.addon.metadata">
+    <requires-shared-gil>true</requires-shared-gil>
     <platform>all</platform>
     <assets>
       <icon>icon.png</icon>
