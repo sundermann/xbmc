@@ -1184,6 +1184,9 @@ void CRenderManager::PrepareNextRender()
       // we are really late. The likelihood that we recover decreases the greater m_lateframes
       // get. Skipping a frame is easier than having decoder dropping one (lateframes > 10)
       double x = (m_lateframes <= 6) ? 0.98 : 0;
+      // Waiting a full source frame makes regular skips count as late frames and bunch up.
+      if (m_fps > 0.0f && x * frametime >= DVD_TIME_BASE / static_cast<double>(m_fps))
+        x = 0;
       if (renderPts < m_Queue[*iter].pts + x * frametime)
         break;
       idx = *iter;
