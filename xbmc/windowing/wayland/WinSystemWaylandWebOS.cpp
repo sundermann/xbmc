@@ -27,8 +27,12 @@
 #include "settings/SettingsComponent.h"
 #include "utils/JSONVariantParser.h"
 #include "utils/log.h"
+#include "windowing/GraphicContext.h"
 
+#include "platform/linux/TimeUtils.h"
 #include "platform/linux/WebOSTVPlatformConfig.h"
+
+#include <cmath>
 
 #include <CompileInfo.h>
 
@@ -113,6 +117,33 @@ bool CWinSystemWaylandWebOS::CreateNewWindow(const std::string& name,
   }
 
   return true;
+}
+
+float CWinSystemWaylandWebOS::AdjustPresentationRefreshRate(float fps,
+                                                            timespec tv,
+                                                            std::uint64_t msc)
+{
+  // webOS advertises 60 Hz even when the compositor runs at 50 Hz. The presentation
+  // sequence counts refreshes, including those for which we submitted no buffer.
+  const auto elapsed = KODI::LINUX::TimespecDifference(m_lastPresentationTime, tv);
+  if (m_lastMsc != 0 && msc > m_lastMsc && elapsed > 0)
+  {
+    const double rate = 1.0e9 * (msc - m_lastMsc) / elapsed;
+    if (std::abs(rate - 50.0) < 0.5)
+      fps = 50.0f;
+  }
+  m_lastMsc = msc;
+  m_lastPresentationTime = tv;
+  return fps;
+}
+
+void CWinSystemWaylandWebOS::FinishFramePresentation()
+{
+  CWinSystemWayland::FinishFramePresentation();
+
+  const float fps = GetPresentationRefreshRate();
+  if (fps > 0.0f && std::abs(GetGfxContext().GetFPS() - fps) > 0.01f)
+    GetGfxContext().SetFPS(fps);
 }
 
 bool CWinSystemWaylandWebOS::HasCursor()

@@ -66,12 +66,17 @@ public:
 protected:
   std::unique_ptr<KODI::WINDOWING::IOSScreenSaver> GetOSScreenSaverImpl() override;
   std::unique_ptr<CSeat> CreateSeat(std::uint32_t name, wayland::seat_t& seat) override;
+  void FinishFramePresentation() override;
+  float AdjustPresentationRefreshRate(float fps, timespec tv, std::uint64_t msc) override;
 
 private:
   static bool OnAppLifecycleEventWrapper(LSHandle* sh, LSMessage* reply, void* ctx);
   bool OnAppLifecycleEvent(LSHandle* sh, LSMessage* reply);
 
   std::unique_ptr<CRegistry> m_webosRegistry;
+
+  timespec m_lastPresentationTime{};
+  std::uint64_t m_lastMsc{0};
 
   // WebOS foreign surface
   std::string m_exportedWindowName;

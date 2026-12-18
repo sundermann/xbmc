@@ -119,7 +119,11 @@ protected:
   IShellSurface* GetShellSurface() { return m_shellSurface.get(); }
 
   void PrepareFramePresentation();
-  void FinishFramePresentation();
+  virtual void FinishFramePresentation();
+  virtual float AdjustPresentationRefreshRate(float fps, timespec tv, std::uint64_t msc)
+  {
+    return fps;
+  }
   virtual void SetContextSize(CSizeInt size) = 0;
   virtual IShellSurface* CreateShellSurface(const std::string& name);
 
