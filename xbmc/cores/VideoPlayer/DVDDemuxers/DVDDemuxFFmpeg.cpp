@@ -833,7 +833,7 @@ void CDVDDemuxFFmpeg::Abort()
   m_timeout.SetExpired();
 }
 
-void CDVDDemuxFFmpeg::SetSpeed(int iSpeed)
+void CDVDDemuxFFmpeg::SetSpeed(const int iSpeed)
 {
   if (!m_pFormatContext)
     return;
@@ -847,19 +847,10 @@ void CDVDDemuxFFmpeg::SetSpeed(int iSpeed)
     av_read_play(m_pFormatContext);
   m_speed = iSpeed;
 
-  int maxSmoothFF = 4;
-  if (auto comp = CServiceBroker::GetSettingsComponent(); comp != nullptr)
-    if (auto settings = comp->GetSettings(); settings != nullptr)
-      maxSmoothFF = settings->GetInt(CSettings::SETTING_VIDEOPLAYER_MAX_SMOOTH_FF_SPEED);
-
-  AVDiscard discard = AVDISCARD_NONE;
-  if (m_speed > maxSmoothFF * DVD_PLAYSPEED_NORMAL)
-    discard = AVDISCARD_NONKEY;
-  else if (m_speed > 2 * DVD_PLAYSPEED_NORMAL)
-    discard = AVDISCARD_BIDIR;
-  else if (m_speed < DVD_PLAYSPEED_PAUSE)
-    discard = AVDISCARD_NONKEY;
-
+  const AVDiscard smoothDiscard =
+      m_speed > 2 * DVD_PLAYSPEED_NORMAL ? AVDISCARD_BIDIR : AVDISCARD_NONE;
+  const AVDiscard discard =
+      CDVDDemuxUtils::IsKeyFrameOnlySpeed(m_speed) ? AVDISCARD_NONKEY : smoothDiscard;
 
   for(unsigned int i = 0; i < m_pFormatContext->nb_streams; i++)
   {

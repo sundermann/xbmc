@@ -2557,6 +2557,13 @@ void CVideoPlayer::HandlePlaySpeed()
       {
         clock = m_CurrentVideo.starttime - m_CurrentVideo.cachetotal;
       }
+      else if (m_CurrentVideo.starttime != DVD_NOPTS_VALUE ||
+               m_CurrentAudio.starttime != DVD_NOPTS_VALUE)
+      {
+        // A start notification can arrive during seek preroll or after a trick-play flush,
+        // before any packet can anchor the clock.
+        clock = m_clock.GetClock();
+      }
 
       m_syncStartPtsWait.reset();
       m_clock.Discontinuity(clock);
@@ -2810,6 +2817,11 @@ bool CVideoPlayer::CheckContinuity(CCurrentStream& current, DemuxPacket* pPacket
   double correction = 0.0;
   if( pPacket->dts > maxdts + DVD_MSEC_TO_TIME(1000))
   {
+    // Keyframe-only fast-forward leaves intentional gaps in the video timeline.
+    if (current.type == StreamType::VIDEO && pPacket->m_keyFrame &&
+        CDVDDemuxUtils::IsKeyFrameOnlySpeed(m_playSpeed))
+      return false;
+
     CLog::Log(LOGDEBUG,
               "CVideoPlayer::CheckContinuity - resync forward :{}, prev:{:f}, curr:{:f}, diff:{:f}",
               current.type, current.dts, pPacket->dts, pPacket->dts - maxdts);

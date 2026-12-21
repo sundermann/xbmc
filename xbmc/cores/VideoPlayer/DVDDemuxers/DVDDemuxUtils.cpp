@@ -8,7 +8,10 @@
 
 #include "DVDDemuxUtils.h"
 
+#include "ServiceBroker.h"
 #include "cores/VideoPlayer/Interface/DemuxCrypto.h"
+#include "settings/Settings.h"
+#include "settings/SettingsComponent.h"
 #include "utils/MemUtils.h"
 
 extern "C"
@@ -21,6 +24,21 @@ extern "C"
 #include <cmath>
 #include <locale>
 #include <sstream>
+
+bool CDVDDemuxUtils::IsKeyFrameOnlySpeed(const int speed)
+{
+  if (speed <= DVD_PLAYSPEED_NORMAL)
+    return speed < DVD_PLAYSPEED_PAUSE;
+
+  constexpr int DEFAULT_MAX_SMOOTH_FF_SPEED = 4;
+  const auto component = CServiceBroker::GetSettingsComponent();
+  const auto settings = component ? component->GetSettings() : nullptr;
+  const int maxSmoothFF = settings
+                              ? settings->GetInt(CSettings::SETTING_VIDEOPLAYER_MAX_SMOOTH_FF_SPEED)
+                              : DEFAULT_MAX_SMOOTH_FF_SPEED;
+
+  return speed > maxSmoothFF * DVD_PLAYSPEED_NORMAL;
+}
 
 void CDVDDemuxUtils::FreeDemuxPacket(DemuxPacket* pPacket)
 {

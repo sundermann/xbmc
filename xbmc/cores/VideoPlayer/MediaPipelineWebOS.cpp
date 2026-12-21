@@ -485,6 +485,14 @@ void CMediaPipelineWebOS::Seek(const std::chrono::nanoseconds pts)
   const CWorkerGate::Lock videoLock(m_videoGate);
   const CWorkerGate::Lock audioLock(m_audioGate);
   ResetBuffers();
+  if (m_trickMode != TrickMode::NONE)
+  {
+    // Only the demuxer seeks during trick play. Keep the native segment and Kodi clock running.
+    m_pendingStart = false;
+    m_pendingInitialPosition = false;
+    m_pts = pts;
+    return;
+  }
   if (m_loaded)
     SeekPipeline(pts);
   else
@@ -650,10 +658,78 @@ void CMediaPipelineWebOS::SendVideoMessage(const std::shared_ptr<CDVDMsg>& msg, 
   }
 }
 
+bool CMediaPipelineWebOS::HandleTrickPlay(const int speed)
+{
+  const bool serverSide = CDVDDemuxUtils::IsKeyFrameOnlySpeed(speed);
+  const auto direction = speed < 0 ? TrickMode::REWIND : TrickMode::FORWARD;
+  const auto mode = serverSide ? direction : TrickMode::NONE;
+
+  // Kodi's clock controls the speed within a direction. A new Starfish rate flushes the decoder.
+  if (mode == m_trickMode)
+    return serverSide;
+
+  if (!m_mediaAPIs->player)
+    return false;
+
+  const CWorkerGate::Lock videoLock(m_videoGate);
+  const CWorkerGate::Lock audioLock(m_audioGate);
+  const auto player = static_cast<mediapipeline::CustomPlayer*>(m_mediaAPIs->player.get());
+  const float rate = static_cast<float>(speed) / DVD_PLAYSPEED_NORMAL;
+  const auto position = serverSide ? 0 : m_pts.load().count();
+  if (!player->setPlaybackRate(serverSide ? rate : 1.0f, true, position))
+  {
+    CLog::LogF(LOGWARNING, "Failed to {} server-side trick play", serverSide ? "start" : "stop");
+    m_trickMode = TrickMode::NONE;
+    return false;
+  }
+
+  m_trickMode = mode;
+  m_trickStart = std::chrono::steady_clock::now();
+  m_feedingPaused = true;
+
+  // VideoPlayer already seeks when returning to normal playback, tempo or pause.
+  if (!serverSide && (speed <= DVD_PLAYSPEED_NORMAL || m_processInfo.IsTempoAllowed(rate)))
+    return false;
+
+  // Start at a keyframe on the current clock. For smooth fast-forward, apply the rate after seeking.
+  m_messageQueueParent.Flush(CDVDMsg::PLAYER_STARTED);
+  const CDVDMsgPlayerSeek::CMode seek{.relative = true,
+                                      .backward = true,
+                                      .accurate = false,
+                                      .sync = !serverSide,
+                                      .restore = false,
+                                      .trickplay = serverSide};
+  m_messageQueueParent.Put(std::make_shared<CDVDMsgPlayerSeek>(seek));
+  return true;
+}
+
 void CMediaPipelineWebOS::SetSpeed(const int speed)
 {
   if (!m_loaded)
     return;
+
+  // Buffering pauses Starfish. A rate change alone does not resume it.
+  if (speed != DVD_PLAYSPEED_PAUSE && m_trickMode == TrickMode::NONE)
+  {
+    RequestAudioDevice(true);
+    if (!m_mediaAPIs->Play())
+    {
+      CLog::LogF(LOGERROR, "Play failed");
+      RequestAudioDevice(false);
+    }
+  }
+
+  if (HandleTrickPlay(speed))
+    return;
+
+  if (speed < DVD_PLAYSPEED_PAUSE)
+  {
+    // Starfish cannot reverse a buffer stream through SetPlayRate.
+    CLog::LogF(LOGWARNING, "Server-side rewind unavailable, resuming normal playback");
+    constexpr CDVDMsgPlayerSetSpeed::SpeedParams params{DVD_PLAYSPEED_NORMAL, false};
+    m_messageQueueParent.Put(std::make_shared<CDVDMsgPlayerSetSpeed>(params));
+    return;
+  }
 
   if (speed == DVD_PLAYSPEED_PAUSE)
   {
@@ -662,19 +738,8 @@ void CMediaPipelineWebOS::SetSpeed(const int speed)
     return;
   }
 
-  RequestAudioDevice(true);
-
-  if (speed == DVD_PLAYSPEED_NORMAL)
-  {
-    if (!m_mediaAPIs->Play())
-    {
-      CLog::LogF(LOGERROR, "Play failed");
-      RequestAudioDevice(false);
-    }
-  }
-
   CVariant payload;
-  payload["audioOutput"] = std::abs(speed) <= 2000;
+  payload["audioOutput"] = speed <= 2000;
   payload["playRate"] = speed / 1000.0;
   std::string output;
   CJSONVariantWriter::Write(payload, output, true);
@@ -1003,6 +1068,7 @@ void CMediaPipelineWebOS::Unload(const bool sync)
   if (!m_mediaAPIs->Unload())
     CLog::LogF(LOGERROR, "Unload failed");
 
+  m_trickMode = TrickMode::NONE;
   ResetTiming();
 
   if (sync)
@@ -1119,6 +1185,7 @@ std::string CMediaPipelineWebOS::SetupAudio(CDVDStreamInfo& audioHint, CVariant&
 void CMediaPipelineWebOS::SetupBitstreamConverter(CDVDStreamInfo& hint)
 {
   m_bitstream.reset();
+  m_seenKeyFrame = false;
 
   const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
   const bool convertDovi =
@@ -1271,9 +1338,16 @@ bool CMediaPipelineWebOS::CanFeedAudio() const
   return position == NO_PTS || audioPts == NO_PTS || audioPts - position <= MAX_FEED_AHEAD_TIME;
 }
 
-bool CMediaPipelineWebOS::CanFeedVideo() const
+bool CMediaPipelineWebOS::CanFeedVideo(const double timestamp) const
 {
+  if (m_trickMode == TrickMode::FORWARD)
+    return timestamp <= m_clock.GetClock();
+
   const std::lock_guard lock(m_timingMutex);
+  // VideoPlayer seeks backwards repeatedly. Feed one keyframe per seek.
+  if (m_trickMode == TrickMode::REWIND)
+    return m_timing.fedVideoPts == NO_PTS;
+
   const auto position = m_timing.feedPosition;
   const auto videoPts = m_timing.fedVideoPts;
   if (position == NO_PTS || videoPts == NO_PTS)
@@ -1333,7 +1407,7 @@ void CMediaPipelineWebOS::FinishSeekOnStateUpdate()
 
 void CMediaPipelineWebOS::PollPlaybackPosition()
 {
-  if (!m_loaded || m_videoClosed || !m_mediaAPIs->player)
+  if (!m_loaded || m_videoClosed || m_trickMode != TrickMode::NONE || !m_mediaAPIs->player)
     return;
 
   const auto player = static_cast<mediapipeline::CustomPlayer*>(m_mediaAPIs->player.get());
@@ -1464,6 +1538,10 @@ bool CMediaPipelineWebOS::FeedVideoData(const std::shared_ptr<CDVDMsg>& msg)
     return false;
 
   DemuxPacket* packet = std::static_pointer_cast<CDVDMsgDemuxerPacket>(msg)->GetPacket();
+  if (packet->m_keyFrame)
+    m_seenKeyFrame = true;
+  else if (m_trickMode != TrickMode::NONE && m_seenKeyFrame)
+    return true;
 
   const double timestamp =
       (m_videoHint.ptsinvalid || packet->pts == DVD_NOPTS_VALUE) ? packet->dts : packet->pts;
@@ -1514,10 +1592,14 @@ bool CMediaPipelineWebOS::FeedVideoData(const std::shared_ptr<CDVDMsg>& msg)
     m_pendingStart = false;
   }
 
-  if (!CanFeedVideo())
+  if (!CanFeedVideo(timestamp))
     return false;
 
-  const auto feedPts = pts - std::chrono::milliseconds(m_renderManager.GetDelay());
+  // Starfish consumes a continuous 1x segment even when source timestamps run backwards.
+  const auto feedPts = m_trickMode == TrickMode::NONE
+                           ? pts - std::chrono::milliseconds(m_renderManager.GetDelay())
+                           : std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now() - m_trickStart);
   CVariant payload;
   payload["bufferAddr"] = fmt::format("{:#x}", reinterpret_cast<std::uintptr_t>(data));
   payload["bufferSize"] = size;
@@ -1537,6 +1619,8 @@ bool CMediaPipelineWebOS::FeedVideoData(const std::shared_ptr<CDVDMsg>& msg)
       if (m_timing.fedVideoPts == NO_PTS)
         CLog::LogF(LOGDEBUG, "First video timestamp: {} ns (reference {} ns)", feedPts.count(),
                    m_timing.feedPosition.count());
+      if (m_trickMode == TrickMode::FORWARD)
+        m_pts = pts;
       m_timing.fedVideoPts = std::max(m_timing.fedVideoPts, feedPts);
     }
     m_videoStats.AddSampleBytes(packet->iSize);
@@ -1747,6 +1831,8 @@ void CMediaPipelineWebOS::ProcessAudio()
     {
       if (msg->IsType(CDVDMsg::DEMUXER_PACKET))
       {
+        if (m_trickMode != TrickMode::NONE)
+          continue;
         const DemuxPacket* packet =
             std::static_pointer_cast<CDVDMsgDemuxerPacket>(msg)->GetPacket();
         if (m_audioCodec && packet->iStreamId != RESAMPLED_STREAM_ID)

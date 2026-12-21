@@ -79,6 +79,28 @@ public:
   bool InvokeEvaluateIsStreaming() const { return EvaluateIsStreaming(); }
   void InvokeUpdatePlayState() { UpdatePlayState(0); }
 
+  double SyncBeforeFirstPacket(const double position, const double startTime)
+  {
+    m_State.streamsReady = true;
+    m_playSpeed = 8 * DVD_PLAYSPEED_NORMAL;
+    m_clock.Discontinuity(position);
+    m_clock.SetSpeed(m_playSpeed);
+    m_CurrentVideo.id = 0;
+    m_CurrentVideo.syncState = IDVDStreamPlayer::SYNC_WAITSYNC;
+    m_CurrentVideo.starttime = startTime;
+    m_CurrentVideo.cachetime = 0;
+    m_CurrentVideo.cachetotal = 0;
+    HandlePlaySpeed();
+    return m_clock.GetClock();
+  }
+
+  void CheckVideoContinuity(const int speed, DemuxPacket& packet)
+  {
+    m_playSpeed = speed;
+    m_CurrentVideo.dts = 0;
+    CheckContinuity(m_CurrentVideo, &packet);
+  }
+
   static CVideoPlayer::SpeedChangeNotifications InvokeGetSpeedChangeNotifications(int previousSpeed,
                                                                                   int newSpeed,
                                                                                   bool isTempo)
@@ -745,6 +767,35 @@ TEST_F(TestVideoPlayer, IsStreamingDemuxerReturnsTrue)
 
   player.SetDemuxer(std::make_unique<CTestDemux>(true));
   EXPECT_TRUE(player.InvokeEvaluateIsStreaming());
+}
+
+TEST_F(TestVideoPlayer, FastForwardPreservesClockWhenStartArrivesBeforeFirstPacket)
+{
+  CTestPlayerCallback callback;
+  CTestVideoPlayer player(callback);
+  player.SetInputStream(std::make_shared<CTestInputStream>(DVDSTREAM_TYPE_FILE, CFileItem{}));
+
+  constexpr double position = DVD_SEC_TO_TIME(98);
+  EXPECT_GE(player.SyncBeforeFirstPacket(position, DVD_SEC_TO_TIME(96)), position);
+}
+
+TEST_F(TestVideoPlayer, KeyFrameOnlyFastForwardPreservesVideoOnlyTimeline)
+{
+  CTestPlayerCallback playercallback;
+  CTestVideoPlayer player(playercallback);
+  player.SetCurrentVideoId(0);
+  const int smooth = CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(
+                         CSettings::SETTING_VIDEOPLAYER_MAX_SMOOTH_FF_SPEED) *
+                     DVD_PLAYSPEED_NORMAL;
+
+  DemuxPacket packet;
+  packet.m_keyFrame = true;
+  packet.dts = DVD_SEC_TO_TIME(2);
+  player.CheckVideoContinuity(2 * smooth, packet);
+  EXPECT_EQ(DVD_SEC_TO_TIME(2), packet.dts);
+
+  player.CheckVideoContinuity(smooth, packet);
+  EXPECT_EQ(0, packet.dts);
 }
 
 TEST_F(TestVideoPlayer, GetSpeedChangeNotifications_ResumeToNormalFromPause)

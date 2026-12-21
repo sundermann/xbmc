@@ -392,7 +392,8 @@ private:
 
   void SetDecodePosition(std::chrono::nanoseconds pts) const;
   bool CanFeedAudio() const;
-  bool CanFeedVideo() const;
+  bool CanFeedVideo(double timestamp) const;
+  bool HandleTrickPlay(int speed);
   bool UpdatePlaybackPosition(std::chrono::nanoseconds pts);
   void FinishSeekOnStateUpdate();
   void PollPlaybackPosition();
@@ -531,6 +532,13 @@ private:
 
   static constexpr std::chrono::nanoseconds NO_PTS{-1};
 
+  enum class TrickMode
+  {
+    NONE,
+    FORWARD,
+    REWIND,
+  };
+
   enum class SeekState
   {
     NONE,
@@ -562,6 +570,9 @@ private:
   unsigned int m_webOSVersion{4};
   std::atomic<bool> m_stalled{false};
   std::atomic<bool> m_loaded{false};
+  TrickMode m_trickMode{TrickMode::NONE};
+  bool m_seenKeyFrame{false};
+  std::chrono::steady_clock::time_point m_trickStart;
   std::atomic<bool> m_feedingPaused{false};
   std::atomic<bool> m_pendingStart{false};
   std::atomic<bool> m_pendingInitialPosition{false};
