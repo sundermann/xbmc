@@ -47,7 +47,7 @@ protected:
                            [this, &key]
                            {
                              m_created++;
-                             return std::make_shared<CSmbContext>(key, nullptr);
+                             return std::make_shared<CSmbContext>(key);
                            });
   }
 
@@ -229,7 +229,7 @@ TEST_F(TestSmbContextPool, RetiredContextIsDestroyedWithItsLastLease)
   std::weak_ptr<CSmbContext> created;
   const auto create = [&created]
   {
-    auto context = std::make_shared<CSmbContext>(KEY, nullptr);
+    auto context = std::make_shared<CSmbContext>(KEY);
     created = context;
     return context;
   };
@@ -249,7 +249,7 @@ TEST_F(TestSmbContextPool, RetiringAllClosesTheUnusedAndKeepsTheUsed)
   std::vector<std::weak_ptr<CSmbContext>> created;
   const auto create = [&created]
   {
-    auto context = std::make_shared<CSmbContext>(KEY, nullptr);
+    auto context = std::make_shared<CSmbContext>(KEY);
     created.push_back(context);
     return context;
   };
@@ -274,7 +274,7 @@ TEST_F(TestSmbContextPool, RetiringAllHandsTheUnusedBackToClose)
   std::vector<std::weak_ptr<CSmbContext>> created;
   const auto create = [&created]
   {
-    auto context = std::make_shared<CSmbContext>(KEY, nullptr);
+    auto context = std::make_shared<CSmbContext>(KEY);
     created.push_back(context);
     return context;
   };
@@ -314,7 +314,7 @@ TEST_F(TestSmbContextPool, ACheckoutWaitsWhileAContextRetiredWithTheOthersCloses
                             [&closed, &madeOnceClosed]
                             {
                               madeOnceClosed = closed.load();
-                              return std::make_shared<CSmbContext>(KEY, nullptr);
+                              return std::make_shared<CSmbContext>(KEY);
                             });
       });
   // the checkout is waiting for the close before it is reported
@@ -357,7 +357,7 @@ TEST_F(TestSmbContextPool, RetiringWithAUseHandsTheContextBackWithItsLastUse)
                             [&closed, &madeOnceClosed]
                             {
                               madeOnceClosed = closed.load();
-                              return std::make_shared<CSmbContext>(KEY, nullptr);
+                              return std::make_shared<CSmbContext>(KEY);
                             });
       });
   const auto deadline = std::chrono::steady_clock::now() + 1s;
@@ -388,7 +388,7 @@ TEST_F(TestSmbContextPool, AnIdleCheckDoesntWaitForAContextBeingMade)
                                       {
                                         making.set_value();
                                         release.wait();
-                                        return std::make_shared<CSmbContext>("other", nullptr);
+                                        return std::make_shared<CSmbContext>("other");
                                       });
                     }};
   making.get_future().wait();
@@ -441,7 +441,7 @@ TEST_F(TestSmbContextPool, ACheckoutWaitsWhileTheServersLastContextCloses)
                             [&closed, &madeOnceClosed]
                             {
                               madeOnceClosed = closed.load();
-                              return std::make_shared<CSmbContext>(KEY, nullptr);
+                              return std::make_shared<CSmbContext>(KEY);
                             });
       });
   // the checkout is waiting for the close before it is reported
@@ -470,20 +470,6 @@ TEST_F(TestSmbContextPool, ACheckoutWaitsForAClosingContextOnlyAWhile)
   EXPECT_LT(std::chrono::steady_clock::now() - start, 500ms);
   EXPECT_TRUE(Checkout());
   EXPECT_GE(std::chrono::steady_clock::now() - start, CSmbContextPool::CLOSE_WAIT);
-}
-
-TEST(TestSmbContext, ItsLibsmbclientContextIsFreedWithIt)
-{
-  // never dereferenced
-  SMBCCTX* const handle = reinterpret_cast<SMBCCTX*>(uintptr_t{0x1000});
-  std::vector<SMBCCTX*> freed;
-  {
-    const CSmbContext context("server", handle, [&freed](SMBCCTX* c) { freed.push_back(c); });
-    EXPECT_EQ(handle, context.Get());
-    EXPECT_TRUE(freed.empty());
-  }
-  ASSERT_EQ(1u, freed.size());
-  EXPECT_EQ(handle, freed.front());
 }
 
 TEST_F(TestSmbContextPool, AServersFirstContextIsNotExtraItsOthersAre)
@@ -566,20 +552,6 @@ TEST_F(TestSmbContextPool, AnExtraContextThatCantBeMadeLeavesTheCallToTheServers
   EXPECT_EQ(1u, m_pool.Count(KEY));
 }
 
-// As for the share a call is for, where one context holds a session on it
-TEST_F(TestSmbContextPool, ASharedContextIsOneTheCallerPrefersWhereAnyIs)
-{
-  const CSmbContextLease first = Checkout();
-  const CSmbContextLease second = Checkout();
-  const CSmbContextLease third = Checkout();
-  CSmbContext* const preferred = &*second;
-  const CSmbContextLease shared = m_pool.ShareConfirmed(KEY, [preferred](const CSmbContext& context)
-                                                        { return &context == preferred; });
-  EXPECT_EQ(preferred, &*shared);
-  const CSmbContextLease any = m_pool.ShareConfirmed(KEY, [](const CSmbContext&) { return false; });
-  EXPECT_TRUE(any);
-}
-
 TEST_F(TestSmbContextPool, NoContextIsSharedForAServerWithout)
 {
   EXPECT_FALSE(m_pool.ShareConfirmed(KEY));
@@ -610,4 +582,26 @@ TEST_F(TestSmbContextPool, ARefusedContextLimitsOnlyItsServer)
   for (unsigned int i = 0; i < MAX_CONTEXTS; ++i)
     leases.push_back(Checkout("other"));
   EXPECT_EQ(MAX_CONTEXTS, CountUsers(leases).size());
+}
+
+TEST_F(TestSmbContextPool, SessionsRequireMatchingShareCredentialsAndProtocol)
+{
+  const auto checkout = [this](const SmbSession& session)
+  { return m_pool.Checkout(KEY, 1, [] { return std::make_shared<CSmbContext>(KEY); }, session); };
+  const SmbSession session{"media", "domain", "user", "password", 21, 3};
+  const auto first = checkout(session);
+  ASSERT_TRUE(first);
+  EXPECT_EQ(&*first, &*checkout(session));
+  for (const SmbSession& other : {SmbSession{"other", "domain", "user", "password", 21, 3},
+                                  SmbSession{"media", "other", "user", "password", 21, 3},
+                                  SmbSession{"media", "domain", "other", "password", 21, 3},
+                                  SmbSession{"media", "domain", "user", "other", 21, 3},
+                                  SmbSession{"media", "domain", "user", "password", 3, 3},
+                                  SmbSession{"media", "domain", "user", "password", 21, 21}})
+  {
+    EXPECT_FALSE(m_pool.ShareConfirmed(KEY, other));
+    const auto lease = checkout(other);
+    ASSERT_TRUE(lease);
+    EXPECT_NE(&*first, &*lease);
+  }
 }

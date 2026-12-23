@@ -1187,27 +1187,13 @@ Audioscrobbler - The Social Music Technology Playground
     You should have received a copy of the GNU General Public License
     along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-Samba - Opening Windows to a Wider World
-<http://www.samba.org/>
+libsmb2
+<https://github.com/sahlberg/libsmb2>
 
-    Copyright © Andrew Tridgell 1998
-    Copyright © Richard Sharpe 2000
-    Copyright © John Terpsra 2000
-    Copyright © Tom Jansen (Ninja ISD) 2002
-    Copyright © Derrell Lipman 2003
+    Copyright © 2016 Ronnie Sahlberg
 
-    This program is free software; you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation; either version 2 of the License, or
-    (at your option) any later version.
-
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with this program.  If not, see <http://www.gnu.org/licenses/>.
+    GNU Lesser General Public License, version 2.1 or later.
+    See /usr/share/common-licenses/LGPL-2.1 for the full license.
 
 PCRE2 - Perl Compatible Regular Expressions
 <http://www.pcre.org/>

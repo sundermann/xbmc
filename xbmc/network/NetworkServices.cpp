@@ -13,7 +13,6 @@
 #include "guilib/GUIComponent.h"
 #include "guilib/GUIWindowManager.h"
 #include "interfaces/json-rpc/JSONRPC.h"
-#include "messaging/ApplicationMessenger.h"
 #include "messaging/helpers/DialogHelper.h"
 #include "messaging/helpers/DialogOKHelper.h"
 #include "network/EventServer.h"
@@ -137,9 +136,6 @@ CNetworkServices::CNetworkServices()
              CSettings::SETTING_SERVICES_ESALLINTERFACES,
              CSettings::SETTING_SERVICES_ESINITIALDELAY,
              CSettings::SETTING_SERVICES_ESCONTINUOUSDELAY,
-             CSettings::SETTING_SMB_WORKGROUP,
-             CSettings::SETTING_SMB_MINPROTOCOL,
-             CSettings::SETTING_SMB_MAXPROTOCOL,
              CSettings::SETTING_SERVICES_WSDISCOVERY});
 }
 
@@ -481,27 +477,6 @@ bool CNetworkServices::OnSettingChanging(const std::shared_ptr<const CSetting>& 
 #endif // HAS_FILESYSTEM_SMB
 
   return true;
-}
-
-void CNetworkServices::OnSettingChanged(const std::shared_ptr<const CSetting>& setting)
-{
-  if (setting == NULL)
-    return;
-
-  const std::string& settingId = setting->GetId();
-  if (settingId == CSettings::SETTING_SMB_WORKGROUP ||
-      settingId == CSettings::SETTING_SMB_MINPROTOCOL ||
-      settingId == CSettings::SETTING_SMB_MAXPROTOCOL)
-  {
-    // okey we really don't need to restart, only deinit samba, but that could be damn hard if something is playing
-    //! @todo - General way of handling setting changes that require restart
-    if (HELPERS::ShowYesNoDialogText(CVariant{14038}, CVariant{14039}) ==
-        DialogResponse::CHOICE_YES)
-    {
-      m_settings->Save();
-      CServiceBroker::GetAppMessenger()->PostMsg(TMSG_RESTARTAPP);
-    }
-  }
 }
 
 bool CNetworkServices::OnSettingUpdate(const std::shared_ptr<CSetting>& setting,

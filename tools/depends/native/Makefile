@@ -32,11 +32,6 @@ NATIVE= \
   TexturePacker \
   zlib
 
-# only needed by samba
-ifneq ($(OS),wasm)
-  NATIVE += heimdal perlmodule-parseyapp
-endif
-
 ifneq ($(NATIVE_OS),osx)
   NATIVE += libffi
   LIBFFI = libffi
@@ -86,7 +81,6 @@ bison: gettext
 cargo-c: pkg-config openssl rustup
 dpkg: automake gettext libtool pkg-config tar
 expat: automake
-heimdal: libtool
 JsonSchemaBuilder: cmake
 libjpeg-turbo: cmake nasm
 libpng: zlib automake
