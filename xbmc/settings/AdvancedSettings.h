@@ -277,7 +277,6 @@ class CAdvancedSettings : public ISettingCallback, public ISettingsHandler
         m_imageQualityJpeg; ///< \brief the stored jpeg quality the lower the better (default: 4)
 
     int m_sambaclienttimeout;
-    std::string m_sambadoscodepage;
     bool m_sambastatfiles;
 
     bool m_bHTTPDirectoryStatFilesize;
@@ -436,7 +435,7 @@ class CAdvancedSettings : public ISettingCallback, public ISettingsHandler
     uint32_t m_nfsTimeout;
     int m_nfsRetries;
     uint32_t m_nfsMaxConnections; // per export
-    uint32_t m_smbMaxConnections; // per server, where libsmbclient takes calls on several threads
+    uint32_t m_smbMaxConnections; // per server
 
   private:
     void Initialize();

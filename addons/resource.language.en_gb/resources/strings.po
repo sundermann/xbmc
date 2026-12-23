@@ -4416,12 +4416,7 @@ msgctxt "#1204"
 msgid "Default password"
 msgstr ""
 
-#empty strings from id 1205 to 1206
-
-#: system/settings/settings.xml
-msgctxt "#1207"
-msgid "WINS server"
-msgstr ""
+#empty strings from id 1205 to 1207
 
 msgctxt "#1208"
 msgid "Mount SMB shares"
@@ -21993,19 +21988,13 @@ msgstr ""
 #. Description of settings category with label #1200 "SMB Client"
 #: system/settings/settings.xml
 msgctxt "#36346"
-msgid "This category contains the settings for how the SMB client (Samba) service is handled."
-msgstr ""
-
-#. Description of setting with label #1207 "WINS server"
-#: system/settings/settings.xml
-msgctxt "#36347"
-msgid "If a WINS server is running on the network, enter its IP address here. Otherwise, leave blank."
+msgid "This category contains settings for the SMB client."
 msgstr ""
 
 #. Description of setting with label #1202 "Workgroup"
 #: system/settings/settings.xml
 msgctxt "#36348"
-msgid "If a WINS server is running on the network, enter its workgroup name here. Otherwise, leave blank."
+msgid "Default workgroup or domain for SMB authentication."
 msgstr ""
 
 #. Description of settings section with label #13000 "System"
@@ -23246,7 +23235,7 @@ msgstr ""
 #. Description of setting with label #36621 "Maximum protocol version"
 #: system/settings/settings.xml
 msgctxt "#36622"
-msgid "Set the maximum SMB protocol version to negotiate when making connections. Forcing SMBv2 or SMBv1 compatibility may be required with older NAS and Windows shares."
+msgid "Set the maximum SMB protocol version to negotiate when making connections. Older NAS devices may require SMBv2."
 msgstr ""
 
 #. Values for setting with label #36621 and #36628 "Minimum/Maximum protocol version" - none means "no protocol version is forced"
@@ -23258,14 +23247,8 @@ msgstr ""
 
 #. Values for setting with label #36621 and #36628 "Minimum/Maximum protocol version"
 #: system/settings/settings.xml
-msgctxt "#36624"
-msgid "SMBv1"
-msgstr ""
-
-#. Values for setting with label #36621 and #36628 "Minimum/Maximum protocol version"
-#: system/settings/settings.xml
 msgctxt "#36625"
-msgid "SMBv2"
+msgid "SMBv2.0.2"
 msgstr ""
 
 #. Values for setting with label #36621 and #36628 "Minimum/Maximum protocol version"
@@ -23289,19 +23272,7 @@ msgstr ""
 #. Description of setting with label #36628 "Minimum protocol version"
 #: system/settings/settings.xml
 msgctxt "#36629"
-msgid "Set the minimum SMB protocol version to negotiate when making connections. Forcing SMBv2 may be required to prevent SMBv1 use on some systems. Only SMBv2.1 and SMBv3 support Large MTU (chunk size > 64 KB)."
-msgstr ""
-
-#. Label of a setting, sets additional config required for some proprietary SMBv1 implementations (mostly routers)
-#: system/settings/settings.xml
-msgctxt "#36630"
-msgid "Use legacy security"
-msgstr ""
-
-#. Description of setting with label #36630 "Use legacy security"
-#: system/settings/settings.xml
-msgctxt "#36631"
-msgid "Force weak SMBv1 security for compatibility with the USB sharing features on some WiFi routers and NAS devices."
+msgid "Set the minimum SMB protocol version to negotiate when making connections. Only SMBv2.1 and SMBv3 support Large MTU (chunk size > 64 KB)."
 msgstr ""
 
 #. Text in confirm dialog when enabling setting "Services -> Control -> Allow remote control via HTTP"
@@ -23337,7 +23308,7 @@ msgstr ""
 #. Values for setting with label #36621 and #36628 "Minimum/Maximum protocol version"
 #: system/settings/settings.xml
 msgctxt "#36637"
-msgid "SMBv2 and Large MTU"
+msgid "SMBv2.1"
 msgstr ""
 
 #. Menuitem at "Settings -> System -> Add-ons"

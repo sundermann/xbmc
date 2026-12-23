@@ -2687,16 +2687,16 @@
         </setting>
       </group>
       <group id="2" label="36627">
-        <setting id="smb.winsserver" type="string" label="1207" help="36347">
-          <level>2</level>
-          <default>0.0.0.0</default>
-          <control type="edit" format="ip" />
-        </setting>
         <setting id="smb.minprotocol" type="integer" label="36628" help="36629">
           <level>2</level>
           <default>21</default>
           <constraints>
-            <options>smbversions</options>
+            <options>
+              <option label="36623">0</option>
+              <option label="36625">2</option>
+              <option label="36637">21</option>
+              <option label="36626">3</option>
+            </options>
           </constraints>
           <control type="list" format="integer" />
         </setting>
@@ -2704,19 +2704,14 @@
           <level>2</level>
           <default>3</default>
           <constraints>
-            <options>smbversions</options>
+            <options>
+              <option label="36623">0</option>
+              <option label="36625">2</option>
+              <option label="36637">21</option>
+              <option label="36626">3</option>
+            </options>
           </constraints>
           <control type="list" format="integer" />
-        </setting>
-        <setting id="smb.legacysecurity" type="boolean" label="36630" help="36631">
-          <level>2</level>
-          <default>false</default>
-          <control type="toggle" />
-          <dependencies>
-            <dependency type="enable">
-              <condition setting="smb.maxprotocol" operator="is">1</condition>
-            </dependency>
-          </dependencies>
         </setting>
       </group>
       <group id="3" label="37047">

@@ -1281,9 +1281,6 @@ void CSMB::WriteConfig(const std::string& home)
         case 0:
         default:
           break;
-        case 1:
-          fprintf(f, "\tclient min protocol = NT1\n");
-          break;
         case 2:
           fprintf(f, "\tclient min protocol = SMB2_02\n");
           break;
@@ -1301,9 +1298,6 @@ void CSMB::WriteConfig(const std::string& home)
         case 0:
         default:
           break;
-        case 1:
-          fprintf(f, "\tclient max protocol = NT1\n");
-          break;
         case 2:
           fprintf(f, "\tclient max protocol = SMB2_02\n");
           break;
@@ -1315,36 +1309,7 @@ void CSMB::WriteConfig(const std::string& home)
           break;
       }
 
-      // set legacy security options
-      if (settings->GetBool(CSettings::SETTING_SMB_LEGACYSECURITY) &&
-          (settings->GetInt(CSettings::SETTING_SMB_MAXPROTOCOL) == 1))
-      {
-        fprintf(f, "\tclient NTLMv2 auth = no\n");
-        fprintf(f, "\tclient use spnego = no\n");
-      }
-
-      // set wins server if there's one. name resolve order defaults to 'lmhosts host wins bcast'.
-      // if no WINS server has been specified the wins method will be ignored.
-      if (!settings->GetString(CSettings::SETTING_SMB_WINSSERVER).empty() &&
-          !StringUtils::EqualsNoCase(settings->GetString(CSettings::SETTING_SMB_WINSSERVER),
-                                     "0.0.0.0"))
-      {
-        fprintf(f, "\twins server = %s\n",
-                settings->GetString(CSettings::SETTING_SMB_WINSSERVER).c_str());
-        fprintf(f, "\tname resolve order = bcast wins host\n");
-      }
-      else
-        fprintf(f, "\tname resolve order = bcast host\n");
-
-      // use user-configured charset. if no charset is specified,
-      // samba tries to use charset 850 but falls back to ASCII in case it is not available
-      if (!CServiceBroker::GetSettingsComponent()
-               ->GetAdvancedSettings()
-               ->m_sambadoscodepage.empty())
-        fprintf(f, "\tdos charset = %s\n",
-                CServiceBroker::GetSettingsComponent()
-                    ->GetAdvancedSettings()
-                    ->m_sambadoscodepage.c_str());
+      fprintf(f, "\tname resolve order = bcast host\n");
 
       // include users configuration if available
       fprintf(f, "\tinclude = %s/.smb/user.conf\n", home.c_str());
