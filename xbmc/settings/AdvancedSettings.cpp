@@ -456,7 +456,6 @@ void CAdvancedSettings::Initialize()
   m_imageQualityJpeg = 4;
 
   m_sambaclienttimeout = 30;
-  m_sambadoscodepage = "";
   m_sambastatfiles = true;
 
   m_bHTTPDirectoryStatFilesize = false;
@@ -1088,7 +1087,6 @@ void CAdvancedSettings::ParseSettingsFile(const std::string &file)
   pElement = pRootElement->FirstChildElement("samba");
   if (pElement)
   {
-    XMLUtils::GetString(pElement,  "doscodepage",   m_sambadoscodepage);
     XMLUtils::GetInt(pElement, "clienttimeout", m_sambaclienttimeout, 5, 100);
     XMLUtils::GetBoolean(pElement, "statfiles", m_sambastatfiles);
   }

@@ -15,6 +15,7 @@
 #include "settings/AdvancedSettings.h"
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
+#include "settings/lib/Setting.h"
 #include "utils/StringUtils.h"
 #include "utils/URIUtils.h"
 #include "utils/Variant.h"
@@ -169,6 +170,19 @@ protected:
   std::string m_folder;
 };
 } // namespace
+
+TEST(TestSMBSettings, ProtocolBoundsRejectLegacySmb1)
+{
+  const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
+  for (const auto& id : {CSettings::SETTING_SMB_MINPROTOCOL, CSettings::SETTING_SMB_MAXPROTOCOL})
+  {
+    const auto setting = settings->GetSetting(id);
+    ASSERT_TRUE(setting);
+    EXPECT_FALSE(setting->CheckValidity("1"));
+    for (const auto* version : {"0", "2", "21", "3"})
+      EXPECT_TRUE(setting->CheckValidity(version));
+  }
+}
 
 TEST_F(TestSMBServer, AFolderWrittenIsListedStatedAndReadBack)
 {

@@ -31,7 +31,4 @@ public:
   static void SettingOptionsCacheChunkSizesFiller(const SettingConstPtr& setting,
                                                   std::vector<IntegerSettingOption>& list,
                                                   int& current);
-  static void SettingOptionsSmbVersionsFiller(const SettingConstPtr& setting,
-                                              std::vector<IntegerSettingOption>& list,
-                                              int& current);
 };

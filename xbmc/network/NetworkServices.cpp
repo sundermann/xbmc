@@ -137,11 +137,9 @@ CNetworkServices::CNetworkServices()
              CSettings::SETTING_SERVICES_ESALLINTERFACES,
              CSettings::SETTING_SERVICES_ESINITIALDELAY,
              CSettings::SETTING_SERVICES_ESCONTINUOUSDELAY,
-             CSettings::SETTING_SMB_WINSSERVER,
              CSettings::SETTING_SMB_WORKGROUP,
              CSettings::SETTING_SMB_MINPROTOCOL,
              CSettings::SETTING_SMB_MAXPROTOCOL,
-             CSettings::SETTING_SMB_LEGACYSECURITY,
              CSettings::SETTING_SERVICES_WSDISCOVERY});
 }
 
@@ -491,11 +489,9 @@ void CNetworkServices::OnSettingChanged(const std::shared_ptr<const CSetting>& s
     return;
 
   const std::string& settingId = setting->GetId();
-  if (settingId == CSettings::SETTING_SMB_WINSSERVER ||
-      settingId == CSettings::SETTING_SMB_WORKGROUP ||
+  if (settingId == CSettings::SETTING_SMB_WORKGROUP ||
       settingId == CSettings::SETTING_SMB_MINPROTOCOL ||
-      settingId == CSettings::SETTING_SMB_MAXPROTOCOL ||
-      settingId == CSettings::SETTING_SMB_LEGACYSECURITY)
+      settingId == CSettings::SETTING_SMB_MAXPROTOCOL)
   {
     // okey we really don't need to restart, only deinit samba, but that could be damn hard if something is playing
     //! @todo - General way of handling setting changes that require restart
