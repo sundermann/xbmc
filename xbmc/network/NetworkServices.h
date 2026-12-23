@@ -34,7 +34,6 @@ public:
   ~CNetworkServices() override;
 
   bool OnSettingChanging(const std::shared_ptr<const CSetting>& setting) override;
-  void OnSettingChanged(const std::shared_ptr<const CSetting>& setting) override;
   bool OnSettingUpdate(const std::shared_ptr<CSetting>& setting,
                        const char* oldSettingId,
                        const TiXmlNode* oldSettingNode) override;

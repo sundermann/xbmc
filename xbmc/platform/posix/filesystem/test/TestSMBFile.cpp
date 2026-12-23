@@ -7,12 +7,7 @@
  */
 
 #include "PasswordManager.h"
-#include "ServiceBroker.h"
-#include "settings/Settings.h"
-#include "settings/SettingsComponent.h"
 #include "threads/Event.h"
-#include "utils/Variant.h"
-#include "utils/log.h"
 
 #include "platform/posix/filesystem/SMBFile.h"
 
@@ -23,15 +18,12 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
-#include <functional>
 #include <future>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <libsmbclient.h>
 
 using namespace XFILE;
 
@@ -92,8 +84,7 @@ public:
                            [this, &url]
                            {
                              ++m_contextsMade;
-                             auto context =
-                                 std::make_shared<CSmbContext>(url.GetHostName(), nullptr);
+                             auto context = std::make_shared<CSmbContext>(url.GetHostName());
                              m_lastContextMade = context;
                              return context;
                            });
@@ -105,14 +96,13 @@ public:
       m_resolveEntered.Set();
       m_allowResolve.Wait();
     }
-    return url;
+    return CSMB::GetAuthenticatedUrl(url);
   }
-  std::string URLEncode(const CURL& url) override { return url.Get(); }
 
-  SMBCFILE* Open(CSmbContext& context, const std::string& path, int flags) override
+  smb2fh* Open(CSmbContext& context, const CURL& url, int flags) override
   {
     ++m_openCount;
-    m_openPaths.emplace_back(path);
+    m_openPaths.emplace_back(url.Get());
     m_openContexts.emplace_back(&context);
     if (m_nextOpenError != 0)
     {
@@ -128,14 +118,15 @@ public:
     }
 
     // a handle is never dereferenced, only told apart
-    SMBCFILE* const file = reinterpret_cast<SMBCFILE*>(m_nextHandle++);
+    smb2fh* const file = reinterpret_cast<smb2fh*>(m_nextHandle++);
     m_handles.emplace(file, Handle{.context = &context});
     return file;
   }
 
-  SMBCFILE* Create(CSmbContext& context, const std::string& path) override
+  int Truncate(CSmbContext&, smb2fh*, int64_t size) override
   {
-    return Open(context, path, 0);
+    m_fileSize = size;
+    return 0;
   }
 
   int Stat(CSmbContext& context, const std::string& path, struct stat* buffer) override
@@ -144,7 +135,7 @@ public:
     return 0;
   }
 
-  int FStat(CSmbContext& context, SMBCFILE* file, struct stat* buffer) override
+  int FStat(CSmbContext& context, smb2fh* file, struct stat* buffer) override
   {
     if (!OnItsContext(context, file))
     {
@@ -156,7 +147,7 @@ public:
     return 0;
   }
 
-  ssize_t Read(CSmbContext& context, SMBCFILE* file, void* buffer, size_t size) override
+  ssize_t Read(CSmbContext& context, smb2fh* file, void* buffer, size_t size) override
   {
     auto it = m_handles.find(file);
     if (!OnItsContext(context, file))
@@ -194,7 +185,7 @@ public:
     return static_cast<ssize_t>(count);
   }
 
-  int64_t Seek(CSmbContext& context, SMBCFILE* file, int64_t offset, int whence) override
+  int64_t Seek(CSmbContext& context, smb2fh* file, int64_t offset, int whence) override
   {
     auto it = m_handles.find(file);
     if (!OnItsContext(context, file))
@@ -246,7 +237,7 @@ public:
     return target;
   }
 
-  int Close(CSmbContext& context, SMBCFILE* file) override
+  int Close(CSmbContext& context, smb2fh* file) override
   {
     ++m_closes;
     if (!OnItsContext(context, file))
@@ -255,7 +246,7 @@ public:
     return 0;
   }
 
-  ssize_t Write(CSmbContext& context, SMBCFILE* file, const void* buffer, size_t size) override
+  ssize_t Write(CSmbContext& context, smb2fh* file, const void* buffer, size_t size) override
   {
     auto it = m_handles.find(file);
     if (!OnItsContext(context, file))
@@ -275,7 +266,7 @@ public:
     return 0;
   }
 
-  void Abandon(CSmbContextLease context, SMBCFILE* file) override
+  void Abandon(CSmbContextLease context, smb2fh* file) override
   {
     ++m_abandoned;
     // closed with its context, at once here, as CSMB::Abandon() closes it on a job
@@ -298,7 +289,7 @@ private:
   };
 
   //! Whether file is open, on context
-  bool OnItsContext(const CSmbContext& context, SMBCFILE* file)
+  bool OnItsContext(const CSmbContext& context, smb2fh* file)
   {
     const auto it = m_handles.find(file);
     if (it != m_handles.end() && it->second.context == &context)
@@ -328,7 +319,7 @@ private:
   std::atomic<bool> m_pauseNextResolve{false};
   CEvent m_resolveEntered{true};
   CEvent m_allowResolve{true};
-  std::unordered_map<SMBCFILE*, Handle> m_handles;
+  std::unordered_map<smb2fh*, Handle> m_handles;
   std::vector<std::string> m_openPaths;
   std::vector<const CSmbContext*> m_openContexts;
   int m_contextsMade{0};
@@ -961,9 +952,7 @@ TEST_F(TestSMBFileRecovery, FilesOfOtherServersAreOnOtherContexts)
   EXPECT_EQ(0, operations.WrongContextCalls());
 }
 
-// A read without an answer, as on a connection that died across a device's sleep: closing the file
-// would wait for libsmbclient's timeout twice, so the file is left to its context to close, and
-// reopened on another
+// A read without an answer can leave the connection unusable after wake.
 TEST_F(TestSMBFileRecovery, AFileWhoseReadGetsNoAnswerIsLeftToItsContextAndReopenedOnAnother)
 {
   CFakeSMBFileOperations operations;
@@ -1105,7 +1094,7 @@ TEST(TestSMBServerKey, AServerIsKnownByItsHostInLowerCaseAndItsPort)
   EXPECT_EQ("mediabox:4450", CSMB::GetServerKey(CURL{"smb://MediaBox:4450/share/"}));
 }
 
-// 445 is the port libsmbclient connects to where a URL gives none, so a server's URLs with it and
+// 445 is the port libsmb2 connects to where a URL gives none, so a server's URLs with it and
 // without it share its contexts and its budget
 TEST(TestSMBServerKey, AServerIsKnownWithoutSmbsOwnPort)
 {
@@ -1140,33 +1129,11 @@ TEST(TestSMBConnectionError, ACheckWithoutAnAnswerIsntTheServersAnswer)
     EXPECT_FALSE(CSMB::IsConnectionError(error)) << error;
 }
 
-// A server at its limit of sessions refuses another as an error of the share check (EINVAL, from
-// Samba's 'max connections' or Windows' STATUS_REQUEST_NOT_ACCEPTED), or turns the connection away:
-// Samba's 'max smbd processes' closes it, which libsmbclient gives as ECONNABORTED, and a reset
-// comes back as ENETRESET
+// A server at its session limit can refuse or close another connection.
 TEST(TestSMBConnectionError, AConnectionTheServerRefusesOrClosesIsItsAnswer)
 {
   for (const int error : {ECONNREFUSED, ECONNABORTED, ENETRESET, ECONNRESET, EPIPE, ENOTCONN})
     EXPECT_FALSE(CSMB::IsConnectionError(error)) << error;
-}
-
-// Deinit() and Reset() close the contexts without users, a checkout for their server waiting for
-// those closes: no longer than they take
-TEST(TestSMBContexts, ThoseClosedAsAllAreRetiredHoldUpACheckoutOnlyUntilClosed)
-{
-  smb.Deinit();
-  for (const bool reset : {false, true})
-  {
-    ASSERT_TRUE(smb.GetContext(CURL{"smb://retiredone/share/"})) << reset;
-    const auto start = std::chrono::steady_clock::now();
-    if (reset)
-      smb.Reset();
-    else
-      smb.Deinit();
-    EXPECT_TRUE(smb.GetContext(CURL{"smb://retiredone/share/"})) << reset;
-    EXPECT_LT(std::chrono::steady_clock::now() - start, CSmbContextPool::CLOSE_WAIT) << reset;
-  }
-  smb.Deinit();
 }
 
 TEST(TestSMBServerKey, AnIPv6AddressIsntTakenWithItsPortForAnother)
@@ -1176,264 +1143,10 @@ TEST(TestSMBServerKey, AnIPv6AddressIsntTakenWithItsPortForAnother)
             CSMB::GetServerKey(CURL{"smb://[2001:db8::1:4450]/share/"}));
 }
 
-// Each context keeps the servers it connected to: libsmbclient looks for a server's open files only
-// among those of the context it is asked about, so one context's server is no other's
-TEST(TestSMBServerCache, AServerCachedOnOneContextIsNotFoundOnAnother)
+TEST(TestSMBPath, UsesShareRelativeNamesWithoutUrlEncoding)
 {
-  {
-    const CSmbContextLease first = smb.GetContext(CURL{"smb://servera/share/"});
-    const CSmbContextLease second = smb.GetContext(CURL{"smb://serverb/share/"});
-    ASSERT_TRUE(first);
-    ASSERT_TRUE(second);
-    SMBCCTX* const a = first->Get();
-    SMBCCTX* const b = second->Get();
-    ASSERT_NE(a, b);
-
-    // never dereferenced, and gone again before the contexts are freed
-    SMBCSRV* const server = reinterpret_cast<SMBCSRV*>(uintptr_t{0x2000});
-    ASSERT_EQ(
-        0, smbc_getFunctionAddCachedServer(a)(a, server, "servera", "share", "WORKGROUP", "guest"));
-    EXPECT_EQ(server,
-              smbc_getFunctionGetCachedServer(a)(a, "servera", "share", "WORKGROUP", "guest"));
-    EXPECT_EQ(nullptr,
-              smbc_getFunctionGetCachedServer(b)(b, "servera", "share", "WORKGROUP", "guest"));
-    EXPECT_EQ(1, smbc_getFunctionPurgeCachedServers(a)(a));
-    EXPECT_EQ(0, smbc_getFunctionPurgeCachedServers(b)(b));
-
-    EXPECT_EQ(0, smbc_getFunctionRemoveCachedServer(a)(a, server));
-    EXPECT_EQ(nullptr,
-              smbc_getFunctionGetCachedServer(a)(a, "servera", "share", "WORKGROUP", "guest"));
-  }
-  smb.Deinit();
-}
-
-namespace
-{
-//! Kodi's SMB component logging, on or off, for as long as it lives
-class CSambaLogging
-{
-public:
-  explicit CSambaLogging(bool on)
-    : m_settings(CServiceBroker::GetSettingsComponent()->GetSettings()),
-      m_extraLogging(m_settings->GetBool(CSettings::SETTING_DEBUG_EXTRALOGGING)),
-      m_components(m_settings->GetList(CSettings::SETTING_DEBUG_SETEXTRALOGLEVEL))
-  {
-    m_settings->SetBool(CSettings::SETTING_DEBUG_EXTRALOGGING, on);
-    m_settings->SetList(CSettings::SETTING_DEBUG_SETEXTRALOGLEVEL, {CVariant{LOGSAMBA}});
-    CServiceBroker::GetLogging().OnSettingsLoaded();
-  }
-  ~CSambaLogging()
-  {
-    m_settings->SetBool(CSettings::SETTING_DEBUG_EXTRALOGGING, m_extraLogging);
-    m_settings->SetList(CSettings::SETTING_DEBUG_SETEXTRALOGLEVEL, m_components);
-    CServiceBroker::GetLogging().OnSettingsLoaded();
-  }
-  CSambaLogging(const CSambaLogging&) = delete;
-  CSambaLogging& operator=(const CSambaLogging&) = delete;
-
-private:
-  const std::shared_ptr<CSettings> m_settings;
-  const bool m_extraLogging;
-  const std::vector<CVariant> m_components;
-};
-
-//! Makes call on context as a call on a file already open (CallOnOpenFile()) or not (Call())
-void MakeCall(CSmbContext& context, bool onOpenFile, const std::function<void(SMBCCTX*)>& call)
-{
-  if (onOpenFile)
-    smb.CallOnOpenFile(context, call);
-  else
-    smb.Call(context, call);
-}
-
-//! Whether a call on one context is made while one on another is, each on a file already open or not
-bool CallsOnTwoContextsAtOnce(CSmbContext& first,
-                              CSmbContext& second,
-                              bool firstOnOpenFile = true,
-                              bool secondOnOpenFile = true)
-{
-  std::promise<void> firstIn;
-  std::promise<void> secondIn;
-  auto secondEntered = secondIn.get_future();
-  bool met = false;
-  std::thread other{[&]
-                    {
-                      MakeCall(first, firstOnOpenFile,
-                               [&](SMBCCTX*)
-                               {
-                                 firstIn.set_value();
-                                 met = secondEntered.wait_for(std::chrono::seconds(1)) ==
-                                       std::future_status::ready;
-                               });
-                    }};
-  firstIn.get_future().wait();
-  MakeCall(second, secondOnOpenFile, [&](SMBCCTX*) { secondIn.set_value(); });
-  other.join();
-  return met;
-}
-} // namespace
-
-// libsmbclient isn't thread-safe: a call that names a path or sets up a session goes through state
-// of the process's that it doesn't guard. Those calls are made one at a time, whatever their
-// contexts, and the reads, writes and seeks of files already open at once, beside them too.
-TEST(TestSMBCalls, OnlyTheReadsWritesAndSeeksOfOpenFilesAreMadeAtOnce)
-{
-  smb.Deinit();
-  const CSambaLogging logging{false};
-  {
-    const CSmbContextLease first = smb.GetContext(CURL{"smb://openone/share/"});
-    const CSmbContextLease second = smb.GetContext(CURL{"smb://opentwo/share/"});
-    ASSERT_TRUE(first);
-    ASSERT_TRUE(second);
-    if (!smb.HasThreadSupport())
-      GTEST_SKIP() << "libsmbclient takes one call at a time here";
-    EXPECT_FALSE(CallsOnTwoContextsAtOnce(*first, *second, false, false));
-    EXPECT_TRUE(CallsOnTwoContextsAtOnce(*first, *second, true, true));
-    EXPECT_TRUE(CallsOnTwoContextsAtOnce(*first, *second, true, false));
-    EXPECT_TRUE(CallsOnTwoContextsAtOnce(*first, *second, false, true));
-  }
-  smb.Deinit();
-}
-
-// Samba formats what it logs in one buffer of the process's, without a lock: while it logs more than
-// its errors, as Kodi's SMB component logging has it, even the reads of files open on different
-// contexts are made one at a time, and at once again once no context logs so
-TEST(TestSMBCalls, CallsAreMadeOneAtATimeWhileSambaLogs)
-{
-  smb.Deinit();
-  {
-    const CSambaLogging logging{true};
-    const CSmbContextLease first = smb.GetContext(CURL{"smb://loggedone/share/"});
-    const CSmbContextLease second = smb.GetContext(CURL{"smb://loggedtwo/share/"});
-    ASSERT_TRUE(first);
-    ASSERT_TRUE(second);
-    EXPECT_TRUE(smb.CallsOneAtATime());
-    EXPECT_FALSE(CallsOnTwoContextsAtOnce(*first, *second));
-  }
-  smb.Deinit();
-
-  if (!smb.HasThreadSupport())
-    GTEST_SKIP() << "libsmbclient takes one call at a time here";
-  const CSambaLogging logging{false};
-  {
-    const CSmbContextLease first = smb.GetContext(CURL{"smb://quietone/share/"});
-    const CSmbContextLease second = smb.GetContext(CURL{"smb://quiettwo/share/"});
-    ASSERT_TRUE(first);
-    ASSERT_TRUE(second);
-    EXPECT_FALSE(smb.CallsOneAtATime());
-    EXPECT_TRUE(CallsOnTwoContextsAtOnce(*first, *second));
-  }
-  smb.Deinit();
-}
-
-// A call waits for its turn without its context's lock, so that a call making room for a connection
-// may evict from that context, rather than wait in vain while every other call waits for it
-TEST(TestSMBCalls, ACallWaitingForItsTurnHoldsNoLockOfItsContext)
-{
-  smb.Deinit();
-  const CSambaLogging logging{false};
-  {
-    const CSmbContextLease first = smb.GetContext(CURL{"smb://turnone/share/"});
-    const CSmbContextLease second = smb.GetContext(CURL{"smb://turntwo/share/"});
-    ASSERT_TRUE(first);
-    ASSERT_TRUE(second);
-    if (!smb.HasThreadSupport())
-      GTEST_SKIP() << "libsmbclient takes one call at a time here";
-    std::promise<void> firstIn;
-    std::promise<void> release;
-    auto released = release.get_future();
-    std::thread holder{[&]
-                       {
-                         smb.Call(*first,
-                                  [&](SMBCCTX*)
-                                  {
-                                    firstIn.set_value();
-                                    released.wait();
-                                  });
-                       }};
-    firstIn.get_future().wait();
-    std::atomic<bool> made{false};
-    std::thread waiter{[&] { smb.Call(*second, [&](SMBCCTX*) { made = true; }); }};
-    // long enough for the second call to be waiting for its turn
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    EXPECT_FALSE(made);
-    {
-      std::unique_lock<CCriticalSection> context(*second, std::try_to_lock);
-      EXPECT_TRUE(context.owns_lock());
-    }
-    release.set_value();
-    holder.join();
-    waiter.join();
-    EXPECT_TRUE(made);
-  }
-  smb.Deinit();
-}
-
-// Samba logs for the whole process once a context is made to log more than its errors: the reads,
-// writes and seeks made beside other calls until then end first, and those that follow take turns
-TEST(TestSMBCalls, ReadsMadeBesideOtherCallsEndBeforeSambaLogs)
-{
-  smb.Deinit();
-  {
-    const CSambaLogging quiet{false};
-    const CSmbContextLease first = smb.GetContext(CURL{"smb://besideone/share/"});
-    ASSERT_TRUE(first);
-    if (!smb.HasThreadSupport())
-      GTEST_SKIP() << "libsmbclient takes one call at a time here";
-    std::promise<void> readIn;
-    std::promise<void> release;
-    auto released = release.get_future();
-    std::thread reader{[&]
-                       {
-                         smb.CallOnOpenFile(*first,
-                                            [&](SMBCCTX*)
-                                            {
-                                              readIn.set_value();
-                                              released.wait();
-                                            });
-                       }};
-    readIn.get_future().wait();
-    const CSambaLogging logging{true};
-    auto made = std::async(std::launch::async,
-                           [] { return smb.GetContext(CURL{"smb://besidetwo/share/"}); });
-    EXPECT_EQ(std::future_status::timeout, made.wait_for(std::chrono::milliseconds(200)));
-    release.set_value();
-    reader.join();
-    const CSmbContextLease second = made.get();
-    ASSERT_TRUE(second);
-    EXPECT_TRUE(smb.CallsOneAtATime());
-    EXPECT_FALSE(CallsOnTwoContextsAtOnce(*first, *second));
-  }
-  smb.Deinit();
-}
-
-TEST(TestSMBUrlEncode, HostNameIsEncoded)
-{
-  const CURL url("smb://kodi:secret@MEDIABOX/MEDIA/TEST");
-  EXPECT_EQ(smb.URLEncode(url), "smb://kodi:secret@MEDIABOX/MEDIA/TEST");
-}
-
-TEST(TestSMBUrlEncode, FileNameIsEncoded)
-{
-  const CURL url("smb://MEDIABOX/MEDIA/TEST/01 Mr. Blue Sky.flac");
-  EXPECT_EQ(smb.URLEncode(url), "smb://MEDIABOX/MEDIA/TEST/01%20Mr.%20Blue%20Sky.flac");
-}
-
-TEST(TestSMBUrlEncode, IPv6HostNameIsEncoded)
-{
-  const CURL url("smb://kodi:secret@[fd00::1]/MEDIA/TEST");
-  EXPECT_EQ(smb.URLEncode(url), "smb://kodi:secret@fd00%3a%3a1/MEDIA/TEST");
-}
-
-TEST(TestSMBUrlEncode, IPv6HostNameWithPortIsEncoded)
-{
-  const CURL url("smb://[fd00::1]:445/MEDIA/TEST");
-  EXPECT_EQ(smb.URLEncode(url), "smb://fd00%3a%3a1:445/MEDIA/TEST");
-}
-
-TEST(TestSMBUrlEncode, IPv6HostNameSubstitutedForAResolvedNameIsEncoded)
-{
-  CURL url("smb://kodi:secret@MEDIABOX/MEDIA/TEST");
-  url.SetHostName("fd00::1");
-  EXPECT_EQ(smb.URLEncode(url), "smb://kodi:secret@fd00%3a%3a1/MEDIA/TEST");
+  EXPECT_EQ("", CSMB::Path(CURL{"smb://server/share"}));
+  EXPECT_EQ("", CSMB::Path(CURL{"smb://server/share/"}));
+  EXPECT_EQ("Films/50% off #1.mkv", CSMB::Path(CURL{"smb://server/My Share/Films/50% off #1.mkv"}));
+  EXPECT_EQ("café/%20", CSMB::Path(CURL{"smb://[::1]:4450/share/café/%20/"}));
 }

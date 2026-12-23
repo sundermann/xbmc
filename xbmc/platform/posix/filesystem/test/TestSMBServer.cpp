@@ -30,24 +30,26 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#include <fstream>
 #include <functional>
-#include <future>
 #include <map>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <gtest/gtest.h>
-#include <libsmbclient.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+
+// clang-format off
+#include <smb2/smb2.h>
+#include <smb2/libsmb2.h>
+// clang-format on
 
 using namespace XFILE;
 
@@ -121,14 +123,11 @@ protected:
   static bool MakeFolder(const std::string& folder)
   {
     const CURL url = CSMB::GetResolvedUrl(CURL{folder});
-    const std::string encoded = smb.URLEncode(url);
-    const CSmbContextLease context = smb.GetContext(url);
+    const auto context = smb.GetContext(url);
     if (!context)
       return false;
-    int result = -1;
-    smb.Call(*context,
-             [&](SMBCCTX* c) { result = smbc_getFunctionMkdir(c)(c, encoded.c_str(), 0); });
-    return result == 0;
+    std::unique_lock lock(*context);
+    return context->Call(smb2_mkdir_async, CSMB::Path(url).c_str()).status == 0;
   }
 
   std::string FilePath(size_t file) const
@@ -246,6 +245,50 @@ TEST_F(TestSMBServer, AFileSeeksAndReadsWhereItWasTold)
   EXPECT_EQ(0, reader.Read(buffer.data(), buffer.size()));
 }
 
+TEST_F(TestSMBServer, LargeWriteAndRenamePreserveFileContents)
+{
+  CSMBFile file;
+  const CURL original{FilePath(0)};
+  const CURL renamed{URIUtils::AddFileToFolder(m_folder, "50% off #1.bin")};
+  ASSERT_TRUE(file.OpenForWrite(original, true));
+  std::vector<uint8_t> data(1024 * 1024 + 17);
+  for (size_t i = 0; i < data.size(); ++i)
+    data[i] = ByteOf(0, i);
+  ASSERT_EQ(data.size(), file.Write(data.data(), data.size()));
+  EXPECT_EQ(data.size(), file.GetLength());
+  file.Close();
+  ASSERT_TRUE(file.Rename(original, renamed));
+  EXPECT_FALSE(file.Exists(original));
+  ASSERT_TRUE(file.Open(renamed));
+  std::vector<uint8_t> result(data.size());
+  size_t offset = 0;
+  while (offset < result.size())
+  {
+    const auto read = file.Read(result.data() + offset, result.size() - offset);
+    ASSERT_GT(read, 0);
+    offset += read;
+  }
+  EXPECT_EQ(data, result);
+  file.Close();
+  ASSERT_TRUE(file.Rename(renamed, original));
+}
+
+TEST_F(TestSMBServer, SeekEndUsesTheNewSizeAfterTruncate)
+{
+  CSMBFile file;
+  const CURL url{FilePath(0)};
+  ASSERT_TRUE(file.OpenForWrite(url));
+  ASSERT_EQ(0, file.Truncate(100));
+  EXPECT_EQ(95, file.Seek(-5, SEEK_END));
+  ASSERT_EQ(5, file.Write("abcde", 5));
+  file.Close();
+  ASSERT_TRUE(file.Open(url));
+  ASSERT_EQ(95, file.Seek(-5, SEEK_END));
+  std::array<char, 5> buffer{};
+  ASSERT_EQ(5, file.Read(buffer.data(), buffer.size()));
+  EXPECT_EQ("abcde", std::string(buffer.data(), buffer.size()));
+}
+
 namespace
 {
 //! Kodi's SMB component logging on, for as long as it lives
@@ -283,22 +326,16 @@ TEST_F(TestSMBServer, ManyThreadsListStatAndReadAtOnce)
   EXPECT_EQ(0, ManyThreadsAtOnce());
 }
 
-// As above, with Samba logging what it does through the one buffer of the process's it formats in,
-// which the calls take turns at
 TEST_F(TestSMBServer, ManyThreadsListStatAndReadAtOnceWhileSambaLogs)
 {
   smb.Deinit(); // contexts that log
   {
     const CSambaLogging logging;
     EXPECT_EQ(0, ManyThreadsAtOnce());
-    EXPECT_TRUE(smb.CallsOneAtATime());
   }
   smb.Deinit();
 }
 
-// Since Samba 4.18 an open, a stat or a listing of a path with characters outside ASCII makes buffers
-// under a talloc parent of the process's (strstr_m()), which two such calls at once, on any contexts,
-// corrupt: made on many threads at once, on the server's several contexts, they are made one at a time
 TEST_F(TestSMBServer, ManyThreadsStatOpenAndListNamesOutsideAsciiAtOnce)
 {
   constexpr int NAMED = 8;
@@ -413,80 +450,30 @@ int TestSMBServer::ManyThreadsAtOnce()
   return failures;
 }
 
-namespace
+TEST_F(TestSMBServer, DeinitClosesIdleConnectionsWhileAnotherIsInUse)
 {
-//! This network's established connections to url's server, named by its IPv4 address, on url's
-//! port, else SMB's own, as /proc/net/tcp lists them, or -1 where they can't be told
-int EstablishedTo(const CURL& url)
-{
-  in_addr address{};
-  std::ifstream tcp("/proc/net/tcp");
-  if (inet_pton(AF_INET, url.GetHostName().c_str(), &address) != 1 || !tcp)
-    return -1;
-  // the address as the kernel's 32 bits in memory order, and the port, in hex
-  const std::string remote =
-      StringUtils::Format("{:08X}:{:04X}", address.s_addr, url.HasPort() ? url.GetPort() : 445);
-  int established = 0;
-  std::string line;
-  std::getline(tcp, line); // the heading
-  while (std::getline(tcp, line))
-  {
-    std::istringstream fields(line);
-    std::string slot;
-    std::string local;
-    std::string remoteField;
-    std::string state;
-    fields >> slot >> local >> remoteField >> state;
-    if (remoteField == remote && state == "01")
-      ++established;
-  }
-  return established;
-}
-} // namespace
+  if (CSMB::MaxContextsPerServer() < 2)
+    GTEST_SKIP() << "needs two connections";
 
-// A context freed while another call has its turn closes its connections all the same: closing a
-// connection that died waits for libsmbclient's timeout, which would hold up every call meanwhile
-TEST_F(TestSMBServer, AContextsConnectionsCloseWhileAnotherCallHasItsTurn)
-{
   const CURL server{m_folder};
   smb.Deinit();
-  if (EstablishedTo(server) != 0)
-    GTEST_SKIP() << "needs the server by its IPv4 address, and its connections in /proc/net/tcp";
+  const auto held = smb.GetContext(server);
+  ASSERT_TRUE(held);
+  int idleSocket;
   {
-    CSMBFile stat;
-    struct __stat64 info = {};
-    ASSERT_EQ(0, stat.Stat(CURL{FilePath(0)}, &info));
+    const auto idle = smb.GetContext(server);
+    ASSERT_TRUE(idle);
+    ASSERT_NE(&*held, &*idle);
+    std::unique_lock lock(*idle);
+    idleSocket = smb2_get_fd(idle->Get());
+    ASSERT_GE(idleSocket, 0);
   }
-  ASSERT_GE(EstablishedTo(server), 1);
-  const CSmbContextLease other = smb.GetContext(CURL{"smb://turnholder/share/"});
-  ASSERT_TRUE(other);
-  // where they are, as where Samba logs more than errors, the close takes its turn too
-  if (smb.CallsOneAtATime())
-    GTEST_SKIP() << "calls are made one at a time here";
 
-  std::promise<void> in;
-  std::promise<void> release;
-  auto released = release.get_future();
-  std::thread holder{[&]
-                     {
-                       smb.Call(*other,
-                                [&](SMBCCTX*)
-                                {
-                                  in.set_value();
-                                  released.wait();
-                                });
-                     }};
-  in.get_future().wait();
-  // frees the unused context, whose connection then closes while the other call has its turn
-  std::thread closer{[] { smb.Deinit(); }};
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (EstablishedTo(server) > 0 && std::chrono::steady_clock::now() < deadline)
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  const int left = EstablishedTo(server);
-  release.set_value();
-  holder.join();
-  closer.join();
-  EXPECT_EQ(0, left);
+  smb.Deinit();
+  EXPECT_EQ(-1, fcntl(idleSocket, F_GETFD));
+  EXPECT_EQ(EBADF, errno);
+  std::unique_lock lock(*held);
+  EXPECT_EQ(0, held->Call(smb2_echo_async).status);
 }
 
 // A share the server doesn't have says nothing of the sessions it takes
@@ -637,7 +624,7 @@ private:
   std::thread m_accepting;
 };
 
-//! libsmbclient's timeout, in seconds, for the contexts made while it is held, as none made before
+//! the client timeout, in seconds, for the contexts made while it is held, as none made before
 //! are kept
 class CTimeoutForTest
 {
@@ -702,7 +689,7 @@ TEST_F(TestSMBServer, AContextWhoseCheckGetsNoAnswerGoesWithoutLimitingTheServer
   CURL relayed{m_folder};
   relayed.SetHostName("127.0.0.1");
   relayed.SetPort(relay.Port());
-  // a check without an answer waits libsmbclient's timeout out
+  // a check without an answer waits the client timeout out
   const CTimeoutForTest timeout{2};
 
   // holds the server's first context, so the stat that follows asks for another
@@ -721,9 +708,7 @@ TEST_F(TestSMBServer, AContextWhoseCheckGetsNoAnswerGoesWithoutLimitingTheServer
   EXPECT_EQ(5, relay.Connections());
 }
 
-// A read on a connection that died, as across a device's sleep, gets no answer: the file reads on on
-// a new context without waiting for its old handle to close, which waits for libsmbclient's timeout
-// twice, for the CLOSE and, as libsmbclient lets go of the connection, for its TREE_DISCONNECT
+// Reopening after wake should cost only one client timeout.
 TEST_F(TestSMBServer, AFileWhoseReadGetsNoAnswerReadsOnWithoutWaitingForItsClose)
 {
   const CJobManagerForTest jobs;
@@ -797,11 +782,11 @@ TEST_F(TestSMBManyShares, BrowsingKeepsAsManySharesConnectedAsTheBudget)
   for (const std::string& share : m_shares)
     ASSERT_TRUE(List(share)) << CURL::GetRedacted(share);
 
-  EXPECT_EQ(15u, smb.GetCachedServers(CURL{m_server}));
+  EXPECT_EQ(15u, smb.GetContexts(CURL{m_server}));
 }
 
 // A server's name and its address, and its URLs with and without 445, SMB's own port, share its
-// contexts and its budget, as libsmbclient connects to the same address and port each way
+// contexts and its budget, as each reaches the same address and port
 TEST_F(TestSMBManyShares, AServersNameAndItsAddressShareItsBudget)
 {
   // Kodi registers a name cache, kodi-test doesn't
@@ -826,7 +811,8 @@ TEST_F(TestSMBManyShares, AServersNameAndItsAddressShareItsBudget)
   CURL aliased{m_server};
   aliased.SetHostName(alias);
   CURL withPort{m_server};
-  withPort.SetPort(445);
+  if (!withPort.HasPort())
+    withPort.SetPort(445);
 
   for (size_t share = 0; share < 16; ++share)
   {
@@ -834,12 +820,12 @@ TEST_F(TestSMBManyShares, AServersNameAndItsAddressShareItsBudget)
     if (share % 3 == 1)
       url.SetHostName(alias);
     else if (share % 3 == 2)
-      url.SetPort(445);
+      url.SetPort(withPort.GetPort());
     ASSERT_TRUE(List(url.Get())) << CURL::GetRedacted(url.Get());
   }
-  EXPECT_EQ(15u, smb.GetCachedServers(CURL{m_server}));
-  EXPECT_EQ(15u, smb.GetCachedServers(aliased));
-  EXPECT_EQ(15u, smb.GetCachedServers(withPort));
+  EXPECT_EQ(15u, smb.GetContexts(CURL{m_server}));
+  EXPECT_EQ(15u, smb.GetContexts(aliased));
+  EXPECT_EQ(15u, smb.GetContexts(withPort));
   EXPECT_EQ(smb.GetContexts(CURL{m_server}), smb.GetContexts(aliased));
   EXPECT_EQ(smb.GetContexts(CURL{m_server}), smb.GetContexts(withPort));
 }
@@ -874,16 +860,6 @@ TEST_F(TestSMBManyShares, ShareListsAtOnceGoOnOneContext)
   }
 }
 
-// A server's share list may be the first SMB call, as in SetUp() here: libsmbclient's thread
-// support is turned on before it, not by a later call while it may still run. Telling only where
-// this test is the first in its process to make an SMB call.
-TEST_F(TestSMBManyShares, ThreadSupportIsOnBeforeAShareListAsTheFirstCall)
-{
-  const bool before = smb.HasThreadSupport();
-  CSMB::MaxContextsPerServer();
-  EXPECT_EQ(before, smb.HasThreadSupport());
-}
-
 // Each call reserves the connection it makes, so contexts connecting at once keep the server to its
 // budget between them, at any time
 TEST_F(TestSMBManyShares, CallsAtOnceKeepTheServerToItsBudget)
@@ -908,7 +884,7 @@ TEST_F(TestSMBManyShares, CallsAtOnceKeepTheServerToItsBudget)
 
   EXPECT_EQ(0, failures);
   EXPECT_LE(smb.GetMostConnections(CURL{m_server}), 15u);
-  EXPECT_LE(smb.GetCachedServers(CURL{m_server}), 15u);
+  EXPECT_LE(smb.GetContexts(CURL{m_server}), 15u);
 }
 
 // A connection that fails, as to a share the server hasn't, gives back the room it reserved
@@ -922,17 +898,17 @@ TEST_F(TestSMBManyShares, ConnectionsThatFailLeaveTheBudgetWhole)
 
   for (size_t share = 0; share < 15; ++share)
     ASSERT_TRUE(List(m_shares[share]));
-  EXPECT_EQ(15u, smb.GetCachedServers(CURL{m_server}));
+  EXPECT_EQ(15u, smb.GetContexts(CURL{m_server}));
 }
 
 // After a reset, a call that needs room evicts no connection of a retired context, which closes on
-// a job: one that died in sleep would hold up the call for libsmbclient's timeout. Where the server
+// a job: one that died in sleep would hold up the call for the client timeout. Where the server
 // has no other context to evict from, the call connects over the budget at once.
 TEST_F(TestSMBManyShares, ACallMakingRoomLeavesARetiredContextsConnectionsToItsClose)
 {
   for (size_t share = 0; share < 15; ++share)
     ASSERT_TRUE(List(m_shares[share]));
-  ASSERT_EQ(15u, smb.GetCachedServers(CURL{m_server}));
+  ASSERT_EQ(15u, smb.GetContexts(CURL{m_server}));
   {
     // a user keeps the context the reset retires from closing meanwhile
     const CSmbContextLease user = smb.GetContext(CURL{m_server});
@@ -941,12 +917,13 @@ TEST_F(TestSMBManyShares, ACallMakingRoomLeavesARetiredContextsConnectionsToItsC
     const auto start = std::chrono::steady_clock::now();
     ASSERT_TRUE(List(m_shares[15]));
     const auto elapsed = std::chrono::steady_clock::now() - start;
-    EXPECT_EQ(16u, smb.GetCachedServers(CURL{m_server}));
+    EXPECT_TRUE(user->IsRetired());
+    EXPECT_EQ(1u, smb.GetContexts(CURL{m_server}));
     // well short of the wait for room, 3 s, as no other context could let a connection go
     EXPECT_LT(elapsed, std::chrono::seconds(2));
   }
   // the retired context closes as its user leaves
-  EXPECT_EQ(1u, smb.GetCachedServers(CURL{m_server}));
+  EXPECT_EQ(1u, smb.GetContexts(CURL{m_server}));
 }
 
 // A file the many* shares have, for tests that hold connections in use. These need 18 many* shares,
@@ -1018,11 +995,11 @@ protected:
     for (size_t share = 0; share < 15; ++share)
       ASSERT_TRUE(List(m_shares[share]));
     ASSERT_TRUE(Open(0));
-    ASSERT_EQ(15u, smb.GetCachedServers(CURL{m_server}));
+    ASSERT_EQ(15u, smb.GetContexts(CURL{m_server}));
   }
 };
 
-// With one context a server, as where libsmbclient has no thread support
+// With parallel connections disabled
 class TestSMBManySharesOnOneContext : public TestSMBManySharesWithAFile
 {
 protected:
@@ -1054,12 +1031,10 @@ TEST_F(TestSMBManySharesOnOneContext, ACallEvictsAnIdleConnectionItDoesntUse)
 
   ASSERT_TRUE(List(m_shares[15]));
   EXPECT_LE(smb.GetMostConnections(CURL{m_server}), 15u);
-  EXPECT_EQ(15u, smb.GetCachedServers(CURL{m_server}));
+  EXPECT_EQ(15u, smb.GetContexts(CURL{m_server}));
 }
 
-// Where every connection of the server has a file open on it, a call connects over the budget at
-// once rather than wait for one to be let go: no call but a read, write or seek, a close neither, is
-// made while it has its turn
+// A new share may temporarily exceed the cache budget while all sessions have open files.
 TEST_F(TestSMBManySharesWithAFile, ACallConnectsOverTheBudgetAtOnceWhereEveryConnectionIsInUse)
 {
   if (CSMB::MaxContextsPerServer() < 2)
@@ -1067,13 +1042,13 @@ TEST_F(TestSMBManySharesWithAFile, ACallConnectsOverTheBudgetAtOnceWhereEveryCon
   // each holds its context, so the files are spread over the server's contexts
   for (size_t share = 0; share < 15; ++share)
     ASSERT_TRUE(Open(share));
-  ASSERT_EQ(15u, smb.GetCachedServers(CURL{m_server}));
-  ASSERT_GE(smb.GetContexts(CURL{m_server}), 2u);
+  ASSERT_EQ(15u, smb.GetContexts(CURL{m_server}));
 
   const auto start = std::chrono::steady_clock::now();
   ASSERT_TRUE(List(m_shares[15]));
   EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
   EXPECT_EQ(16u, smb.GetMostConnections(CURL{m_server}));
+  EXPECT_EQ(15u, smb.GetContexts(CURL{m_server}));
 }
 
 TEST_F(TestSMBManySharesInUse, ContextsConnectingMakeRoomFirst)
@@ -1082,16 +1057,15 @@ TEST_F(TestSMBManySharesInUse, ContextsConnectingMakeRoomFirst)
   for (size_t share = 15; share < 18; ++share)
   {
     ASSERT_TRUE(Open(share));
-    EXPECT_LE(smb.GetCachedServers(CURL{m_server}), 15u);
+    EXPECT_LE(smb.GetContexts(CURL{m_server}), 15u);
   }
-  EXPECT_EQ(4u, smb.GetContexts(CURL{m_server}));
+  EXPECT_EQ(15u, smb.GetContexts(CURL{m_server}));
 }
 
-// A server's share list goes on a context the server has, here the first, which has a user
-TEST_F(TestSMBManySharesInUse, AServersShareListGoesOnAContextItHas)
+TEST_F(TestSMBManySharesInUse, ShareEnumerationConsumesOneSlotInTheBudget)
 {
   ASSERT_TRUE(List(m_server));
-  EXPECT_EQ(1u, smb.GetContexts(CURL{m_server}));
+  EXPECT_EQ(15u, smb.GetContexts(CURL{m_server}));
 }
 
 // A server that takes fewer sessions than Kodi would make, where KODI_TEST_SMB_LIMITED_ROOT names a
@@ -1122,10 +1096,6 @@ TEST(TestSMBLimitedServer, FilesOpenAtOnceShareTheSessionsTheServerTakes)
     const std::string content(4096, 'k');
     ASSERT_EQ(static_cast<ssize_t>(content.size()), writer.Write(content.data(), content.size()));
   }
-  // known once a context has been asked for
-  if (!smb.HasThreadSupport())
-    GTEST_SKIP() << "libsmbclient takes one call at a time here: a server has one context";
-
   {
     // each holds its context, so each next asks for another
     std::vector<std::unique_ptr<CSMBFile>> files;

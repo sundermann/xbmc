@@ -12,47 +12,80 @@
 #include "threads/CriticalSection.h"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
-struct _SMBCCTX;
-typedef _SMBCCTX SMBCCTX;
-
+struct smb2_context;
 class CSmbContextPool;
 
-/*!
- \brief One libsmbclient context, with a session of its own on each share of its server it reaches.
- A context takes one call at a time: lock it around every call on Get().
- */
+struct SmbSession
+{
+  std::string share;
+  std::string domain;
+  std::string user;
+  std::string password;
+  int minProtocol{0};
+  int maxProtocol{0};
+  bool operator==(const SmbSession&) const = default;
+};
+
+//! One authenticated connection to one share. Hold its lock while using the client.
 class CSmbContext : public CCriticalSection
 {
 public:
-  using Free = std::function<void(SMBCCTX*)>;
-
-  //! \param free frees context once this is destroyed, if given
-  CSmbContext(std::string key, SMBCCTX* context, Free free = {});
+  explicit CSmbContext(std::string key);
   ~CSmbContext();
   CSmbContext(const CSmbContext&) = delete;
   CSmbContext& operator=(const CSmbContext&) = delete;
 
-  SMBCCTX* Get() const { return m_context; }
+  struct Reply
+  {
+    static void Complete(smb2_context*, int status, void* data, void* opaque);
+    bool done{false};
+    int status{0};
+    void* data{nullptr};
+  };
+
+  smb2_context* Get() const { return m_context; }
+  bool Connect(int timeout);
+  bool Wait(std::span<Reply> replies);
+
+  template<typename Function, typename... Args>
+  Reply Call(Function function, Args... args)
+  {
+    Reply reply;
+    if (!m_context)
+      reply.status = -ENOTCONN;
+    else if (const int result = function(m_context, args..., Reply::Complete, &reply); result < 0)
+      reply.status = result;
+    else if (!Wait({&reply, 1}))
+      reply.status = -errno;
+    if (reply.status < 0)
+      errno = -reply.status;
+    return reply;
+  }
+
   //! The server it is for, as CSmbContextPool knows it
   const std::string& GetKey() const { return m_key; }
   //! Whether the pool has stopped handing it out
   bool IsRetired() const { return m_retired; }
-  //! Whether it was made while its server had others, rather than as its first
+  //! Whether this is an additional connection for the same share and credentials
   bool IsExtra() const { return m_extra; }
 
 private:
   friend class CSmbContextPool;
 
   const std::string m_key;
-  SMBCCTX* const m_context;
-  const Free m_free;
+  SmbSession m_session;
+  CSmbContextPool* m_pool{nullptr};
+  smb2_context* m_context{nullptr};
+  int m_timeout{0};
 
   // guarded by the pool's lock
   unsigned int m_users = 0;
@@ -110,17 +143,12 @@ public:
   //! it would any over its limit.
   static constexpr std::chrono::seconds CLOSE_WAIT{2};
 
-  /*!
-   \brief Takes a use of a context of a server: one without users, else a new one from create(),
-   or the least used where create() makes none,
-   called with the pool's lock held, while the server has fewer than maxContexts, or than it took
-   before it Refused() one, else the one with the fewest users, whose calls then take turns. An
-   extra context, one made while its server had others, goes to no other call until Confirm().
-   \return the use, empty where create() made none
-   */
+  //! Reuse only matching sessions. A different share needs its own connection even
+  //! when maxContexts already prevents additional connections for busy shares.
   CSmbContextLease Checkout(const std::string& key,
                             unsigned int maxContexts,
-                            const Factory& create);
+                            const Factory& create,
+                            const SmbSession& session = {});
 
   //! \brief Stops handing a context out. It is closed once its last user releases it.
   void Retire(const CSmbContext& context);
@@ -150,14 +178,12 @@ public:
   //! \brief Lets an extra context, which its server has taken, go to other calls too
   void Confirm(CSmbContext& context);
 
-  //! \brief A use of the context of a server that goes to other calls with the fewest users, if any
-  //! \param preferred where given, the least used of the contexts it picks, if any, rather than
-  //! of all; called with the pool's lock held
-  CSmbContextLease ShareConfirmed(const std::string& key,
-                                  const std::function<bool(const CSmbContext&)>& preferred = {});
+  //! Share the least used confirmed connection for this session, if any.
+  CSmbContextLease ShareConfirmed(const std::string& key, const SmbSession& session = {});
 
   //! \brief The contexts a server has
   size_t Count(const std::string& key) const;
+  size_t Peak(const std::string& key) const;
 
   /*!
    \brief Takes out the contexts without users that were last used longer ago than their timeout,
@@ -189,11 +215,12 @@ private:
   void Release(std::shared_ptr<CSmbContext> lease);
   //! The confirmed context with the fewest users, the oldest of those with as few, if any
   static std::shared_ptr<CSmbContext> LeastUsedConfirmed(
-      const std::vector<std::shared_ptr<CSmbContext>>& contexts);
+      const std::vector<std::shared_ptr<CSmbContext>>& contexts, const SmbSession& session);
 
   mutable CCriticalSection m_lock;
   // server -> contexts, oldest first
   std::map<std::string, std::vector<std::shared_ptr<CSmbContext>>> m_contexts;
+  std::map<std::string, size_t> m_peak;
   // server -> its contexts TakeOneUnused() or RetireAll(true) took out that aren't closed yet
   std::map<std::string, unsigned int> m_closing;
   size_t m_waitingForClose = 0;

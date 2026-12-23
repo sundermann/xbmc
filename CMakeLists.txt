@@ -136,6 +136,7 @@ dependent_option(ENABLE_INTERNAL_NFS "Enable internal libnfs?")
 dependent_option(ENABLE_INTERNAL_PCRE2 "Enable internal pcre2?")
 dependent_option(ENABLE_INTERNAL_MARIADBCLIENT "Enable internal mariadb-c-connector?")
 dependent_option(ENABLE_INTERNAL_NLOHMANNJSON "Enable internal nlohmannjson?")
+dependent_option(ENABLE_INTERNAL_SMBCLIENT "Enable internal libsmb2?")
 dependent_option(ENABLE_INTERNAL_SWIG "Enable internal swig?")
 dependent_option(ENABLE_INTERNAL_UDFREAD "Enable internal libudfread?")
 dependent_option(ENABLE_INTERNAL_ZSTD "Enable internal Zstandard?")
@@ -292,7 +293,7 @@ set(optional_deps Alsa>=1.0.27
                   Plist
                   PulseAudio>=11.0.0
                   Python
-                  SmbClient
+                  SmbClient>=6.1.0
                   Sndio
                   UDEV
                   Udfread

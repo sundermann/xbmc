@@ -8,23 +8,201 @@
 
 #include "SMBContextPool.h"
 
+#include "utils/log.h"
+
 #include <algorithm>
+#include <cstdint>
 #include <iterator>
 #include <mutex>
 #include <utility>
 
-CSmbContext::CSmbContext(std::string key, SMBCCTX* context, Free free)
+#include <poll.h>
+
+// clang-format off
+#include <smb2/smb2.h>
+#include <smb2/libsmb2.h>
+// clang-format on
+
+namespace
+{
+// Leave room for other sessions on Windows servers with a 20-session limit.
+constexpr size_t MAX_CACHED_SESSIONS = 15;
+
+#if LIBSMB2_MAJOR_VERSION < 7
+// libsmb2 6.x adds and removes clients from a shared, unsynchronized list.
+std::mutex contextMutex;
+#endif
+
+smb2_context* CreateContext()
+{
+#if LIBSMB2_MAJOR_VERSION < 7
+  std::lock_guard lock(contextMutex);
+#endif
+  return smb2_init_context();
+}
+
+void DestroyContext(smb2_context* context)
+{
+#if LIBSMB2_MAJOR_VERSION < 7
+  std::lock_guard lock(contextMutex);
+#endif
+  smb2_destroy_context(context);
+}
+
+int WaitForReplies(smb2_context* context, int timeout, std::span<CSmbContext::Reply> replies)
+{
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout);
+  while (!std::ranges::all_of(replies, &CSmbContext::Reply::done))
+  {
+    pollfd fd{smb2_get_fd(context), static_cast<short>(smb2_which_events(context)), 0};
+    if (std::chrono::steady_clock::now() >= deadline)
+      return ETIMEDOUT;
+    if (poll(&fd, 1, 1000) < 0)
+    {
+      if (errno == EINTR)
+        continue;
+      return errno;
+    }
+    if ((fd.revents & POLLNVAL) || smb2_service(context, fd.revents) < 0)
+      return replies.front().status < 0 ? -replies.front().status : ECONNRESET;
+  }
+  for (const auto& reply : replies)
+  {
+    if (reply.status == -ETIMEDOUT || reply.status == -ENETRESET)
+      return -reply.status;
+  }
+  return 0;
+}
+} // namespace
+
+CSmbContext::CSmbContext(std::string key)
   : m_key(std::move(key)),
-    m_context(context),
-    m_free(std::move(free)),
     m_lastUsed(std::chrono::steady_clock::now())
 {
 }
 
 CSmbContext::~CSmbContext()
 {
-  if (m_context && m_free)
-    m_free(m_context);
+  if (m_context)
+    DestroyContext(m_context);
+}
+
+void CSmbContext::Reply::Complete(smb2_context* context, int status, void* data, void* opaque)
+{
+  if (status < 0)
+  {
+#ifdef LIBSMB2_NO_GET_NTERROR
+    if (status == -nterror_to_errno(SMB2_STATUS_PATH_NOT_COVERED))
+      status = -ENOTSUP;
+    else if (status == -nterror_to_errno(SMB2_STATUS_INVALID_HANDLE))
+      status = -ENETRESET;
+#else
+    const auto error = static_cast<uint32_t>(smb2_get_nterror(context));
+    if (error == SMB2_STATUS_PATH_NOT_COVERED)
+      status = -ENOTSUP;
+    else if (error == SMB2_STATUS_USER_SESSION_DELETED ||
+             error == SMB2_STATUS_NETWORK_NAME_DELETED || error == SMB2_STATUS_INVALID_HANDLE ||
+             error == SMB2_STATUS_FILE_CLOSED)
+      status = -ENETRESET;
+#endif
+  }
+  *static_cast<Reply*>(opaque) = {true, status, data};
+}
+
+bool CSmbContext::Wait(std::span<Reply> replies)
+{
+  const int error = WaitForReplies(m_context, m_timeout, replies);
+  if (!error)
+    return true;
+
+  // Destroying the client completes outstanding callbacks before their buffers leave scope.
+  m_pool->Retire(*this);
+  DestroyContext(std::exchange(m_context, nullptr));
+  errno = error;
+  return false;
+}
+
+bool CSmbContext::Connect(int timeout)
+{
+  std::unique_lock lock(*this);
+  if (m_context)
+    return true;
+  if (IsRetired())
+  {
+    errno = ENOTCONN;
+    return false;
+  }
+
+  m_timeout = timeout;
+  const int min = m_session.minProtocol;
+  const int max = m_session.maxProtocol;
+  if ((min == 3 && (max == 2 || max == 21)) || (min == 21 && max == 2))
+  {
+    errno = EINVAL;
+    return false;
+  }
+  smb2_negotiate_version version = SMB2_VERSION_ANY;
+  if (max == 2)
+    version = SMB2_VERSION_0202;
+  else if (max == 21)
+    version = min == 21 ? SMB2_VERSION_0210 : SMB2_VERSION_ANY2;
+  else if (min == 3 || min == 21)
+    version = SMB2_VERSION_ANY3;
+
+  int error;
+  for (;;)
+  {
+    m_context = CreateContext();
+    if (!m_context)
+    {
+      errno = ENOMEM;
+      return false;
+    }
+    smb2_set_version(m_context, version);
+    smb2_set_timeout(m_context, timeout);
+    smb2_set_security_mode(m_context, SMB2_NEGOTIATE_SIGNING_ENABLED);
+    smb2_set_user(m_context, m_session.user.c_str());
+    smb2_set_domain(m_context, m_session.domain.c_str());
+    // libsmb2 distinguishes anonymous access from a login with an empty password.
+    smb2_set_password(m_context, m_session.user.empty() ? nullptr : m_session.password.c_str());
+
+    Reply reply;
+    const int result = smb2_connect_share_async(m_context, m_key.c_str(), m_session.share.c_str(),
+                                                nullptr, Reply::Complete, &reply);
+    error = result < 0 ? -result : WaitForReplies(m_context, timeout, {&reply, 1});
+    if (!error && reply.status == 0)
+      return true;
+    if (!error)
+      error = -reply.status;
+    const auto dialect = smb2_get_dialect(m_context);
+#ifdef LIBSMB2_NO_GET_NTERROR
+    const bool negotiationRejected = error == nterror_to_errno(SMB2_STATUS_NOT_SUPPORTED);
+    if (dialect != 0 && error == nterror_to_errno(SMB2_STATUS_LOGON_FAILURE))
+      error = EACCES;
+#else
+    const auto status = static_cast<uint32_t>(smb2_get_nterror(m_context));
+    const bool negotiationRejected = status == SMB2_STATUS_NOT_SUPPORTED;
+    if (status == SMB2_STATUS_LOGON_FAILURE || status == SMB2_STATUS_WRONG_PASSWORD)
+      error = EACCES;
+#endif
+    DestroyContext(std::exchange(m_context, nullptr));
+
+    // libsmb2 has no 2.1-through-3.x selector. Retry only a rejected negotiation.
+    if (min == 21 && version == SMB2_VERSION_ANY3 && dialect == 0 && negotiationRejected)
+    {
+      version = SMB2_VERSION_0210;
+      continue;
+    }
+#ifdef LIBSMB2_NO_GET_NTERROR
+    CLog::Log(LOGDEBUG, LOGSAMBA, "SMB: Connecting to {} failed ({})", m_key, error);
+#else
+    CLog::Log(LOGDEBUG, LOGSAMBA, "SMB: Connecting to {} failed ({}, NT status {:#x})", m_key,
+              error, status);
+#endif
+    break;
+  }
+  errno = error;
+  return false;
 }
 
 CSmbContextLease::CSmbContextLease(CSmbContextPool& pool, std::shared_ptr<CSmbContext> context)
@@ -63,8 +241,10 @@ void CSmbContextLease::Reset()
 
 CSmbContextLease CSmbContextPool::Checkout(const std::string& key,
                                            unsigned int maxContexts,
-                                           const Factory& create)
+                                           const Factory& create,
+                                           const SmbSession& session)
 {
+  std::shared_ptr<CSmbContext> evicted;
   std::unique_lock lock(m_lock);
 
   // A server that takes one session at a time would refuse a new one while its last context logs
@@ -80,19 +260,42 @@ CSmbContextLease CSmbContextPool::Checkout(const std::string& key,
   if (const auto limit = m_limits.find(key); limit != m_limits.end())
     maxContexts = std::min(maxContexts, limit->second);
   std::shared_ptr<CSmbContext> context;
-  const std::shared_ptr<CSmbContext> leastUsed = LeastUsedConfirmed(contexts);
-  if (leastUsed && (leastUsed->m_users == 0 || contexts.size() >= maxContexts))
+  const auto active =
+      std::ranges::count_if(contexts, [](const auto& candidate) { return candidate->m_users > 0; });
+  const auto leastUsed = LeastUsedConfirmed(contexts, session);
+  const auto matching = std::ranges::find(contexts, session, &CSmbContext::m_session);
+  if (leastUsed && (leastUsed->m_users == 0 || active >= maxContexts))
   {
     context = leastUsed;
   }
-  else if (contexts.size() < maxContexts)
+  else if (matching == contexts.end() || active < maxContexts)
   {
+    const bool extra = matching != contexts.end();
     context = create();
     if (context)
     {
-      context->m_extra = !contexts.empty();
+      if (contexts.size() >= MAX_CACHED_SESSIONS)
+      {
+        auto oldest = contexts.end();
+        for (auto it = contexts.begin(); it != contexts.end(); ++it)
+        {
+          if (!(*it)->m_users &&
+              (oldest == contexts.end() || (*it)->m_lastUsed < (*oldest)->m_lastUsed))
+            oldest = it;
+        }
+        if (oldest != contexts.end())
+        {
+          evicted = std::move(*oldest);
+          contexts.erase(oldest);
+        }
+      }
+      context->m_session = session;
+      context->m_pool = this;
+      context->m_extra = extra;
       context->m_confirmed = !context->m_extra;
       contexts.push_back(context);
+      auto& peak = m_peak[key];
+      peak = std::max(peak, contexts.size());
     }
     // where another can't be made, the server's own takes the call
     else if (leastUsed)
@@ -108,9 +311,7 @@ CSmbContextLease CSmbContextPool::Checkout(const std::string& key,
   }
   else
   {
-    // at its limit with none confirmed: the least used, rather than none
-    context = *std::ranges::min_element(contexts, {},
-                                        [](const auto& candidate) { return candidate->m_users; });
+    context = *matching;
   }
 
   context->m_users++;
@@ -131,8 +332,20 @@ void CSmbContextPool::Release(std::shared_ptr<CSmbContext> lease)
   lease.reset();
   // the time it is kept unused for runs from its last use
   context.m_lastUsed = std::chrono::steady_clock::now();
-  if (--context.m_users > 0 || !context.m_retired)
+  if (--context.m_users > 0)
     return;
+  if (!context.m_retired)
+  {
+    auto& contexts = m_contexts.at(context.m_key);
+    if (contexts.size() > MAX_CACHED_SESSIONS)
+    {
+      auto it = std::ranges::find(contexts, &context, &std::shared_ptr<CSmbContext>::get);
+      context.m_retired = true;
+      retired = std::move(*it);
+      contexts.erase(it);
+    }
+    return;
+  }
 
   const auto it = std::ranges::find_if(m_retired, [&context](const auto& retiredContext)
                                        { return retiredContext.get() == &context; });
@@ -166,6 +379,7 @@ void CSmbContextPool::Retire(const CSmbContext& context)
   contexts.erase(it);
   if (contexts.empty())
   {
+    m_peak.erase(entry->first);
     m_limits.erase(entry->first);
     m_contexts.erase(entry);
   }
@@ -196,28 +410,25 @@ void CSmbContextPool::Confirm(CSmbContext& context)
   context.m_confirmed = true;
 }
 
-CSmbContextLease CSmbContextPool::ShareConfirmed(
-    const std::string& key, const std::function<bool(const CSmbContext&)>& preferred)
+CSmbContextLease CSmbContextPool::ShareConfirmed(const std::string& key, const SmbSession& session)
 {
   std::unique_lock lock(m_lock);
   const auto entry = m_contexts.find(key);
   if (entry == m_contexts.end())
     return {};
-  std::shared_ptr<CSmbContext> context;
-  if (preferred)
-  {
-    std::vector<std::shared_ptr<CSmbContext>> picked;
-    std::ranges::copy_if(entry->second, std::back_inserter(picked),
-                         [&preferred](const auto& candidate) { return preferred(*candidate); });
-    context = LeastUsedConfirmed(picked);
-  }
-  if (!context)
-    context = LeastUsedConfirmed(entry->second);
+  auto context = LeastUsedConfirmed(entry->second, session);
   if (!context)
     return {};
   context->m_users++;
   context->m_lastUsed = std::chrono::steady_clock::now();
   return CSmbContextLease(*this, std::move(context));
+}
+
+size_t CSmbContextPool::Peak(const std::string& key) const
+{
+  std::unique_lock lock(m_lock);
+  const auto it = m_peak.find(key);
+  return it == m_peak.end() ? 0 : it->second;
 }
 
 size_t CSmbContextPool::Count(const std::string& key) const
@@ -228,12 +439,13 @@ size_t CSmbContextPool::Count(const std::string& key) const
 }
 
 std::shared_ptr<CSmbContext> CSmbContextPool::LeastUsedConfirmed(
-    const std::vector<std::shared_ptr<CSmbContext>>& contexts)
+    const std::vector<std::shared_ptr<CSmbContext>>& contexts, const SmbSession& session)
 {
   std::shared_ptr<CSmbContext> leastUsed;
   for (const auto& candidate : contexts)
   {
-    if (candidate->m_confirmed && (!leastUsed || candidate->m_users < leastUsed->m_users))
+    if (candidate->m_confirmed && candidate->m_session == session &&
+        (!leastUsed || candidate->m_users < leastUsed->m_users))
       leastUsed = candidate;
   }
   return leastUsed;
@@ -246,6 +458,7 @@ std::vector<std::shared_ptr<CSmbContext>> CSmbContextPool::RetireAll(bool countC
   decltype(m_contexts) contexts;
   std::unique_lock lock(m_lock);
   contexts.swap(m_contexts);
+  m_peak.clear();
   m_limits.clear();
 
   for (auto& entry : contexts)
@@ -343,6 +556,7 @@ std::shared_ptr<CSmbContext> CSmbContextPool::TakeOneUnused(TimePoint now)
         contexts.erase(it);
         if (contexts.empty())
         {
+          m_peak.erase(entry->first);
           m_limits.erase(entry->first);
           m_contexts.erase(entry);
         }
@@ -376,6 +590,7 @@ std::vector<std::shared_ptr<CSmbContext>> CSmbContextPool::TakeUnused(TimePoint 
 
     if (contexts.empty())
     {
+      m_peak.erase(entry->first);
       m_limits.erase(entry->first);
       entry = m_contexts.erase(entry);
     }

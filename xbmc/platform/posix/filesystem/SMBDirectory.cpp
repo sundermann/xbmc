@@ -6,28 +6,15 @@
  *  See LICENSES/README.md for more information.
  */
 
-/*
-* know bugs:
-* - when opening a server for the first time with ip address and the second time
-*   with server name, access to the server is denied.
-* - when browsing entire network, user can't go back one step
-*   share = smb://, user selects a workgroup, user selects a server.
-*   doing ".." will go back to smb:// (entire network) and not to workgroup list.
-*
-* debugging is set to a max of 10 for release builds (see local.h)
-*/
-
 #include "SMBDirectory.h"
 
 #include "FileItem.h"
 #include "FileItemList.h"
-#include "PasswordManager.h"
 #include "ServiceBroker.h"
 #include "filesystem/PlatformFileSystem.h"
 #include "network/DNSNameCache.h"
 #include "resources/LocalizeStrings.h"
 #include "resources/ResourcesComponent.h"
-#include "settings/AdvancedSettings.h"
 #include "settings/Settings.h"
 #include "settings/SettingsComponent.h"
 #include "utils/URIUtils.h"
@@ -43,6 +30,8 @@
 #include "network/ZeroconfBrowser.h"
 #endif
 
+#include <cerrno>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -53,24 +42,34 @@
 #include <vector>
 
 #include <fmt/format.h>
-#include <libsmbclient.h>
+
+// clang-format off
+#include <smb2/smb2.h>
+#include <smb2/libsmb2.h>
+#include <smb2/libsmb2-raw.h>
+#ifdef LIBSMB2_SRVSVC_V2
+#include <smb2/libsmb2-share-enum.h>
+#else
+#include <smb2/libsmb2-dcerpc-srvsvc.h>
+#endif
+// clang-format on
 
 using namespace XFILE;
 
 namespace
 {
 
-KODI::TIME::FileTime GetDirEntryTime(const struct stat& st)
+constexpr int WERR_ACCESS_DENIED = 5;
+
+#ifndef LIBSMB2_SRVSVC_V2
+constexpr auto SMB2_SHARE_INFO_1 = SHARE_INFO_1;
+constexpr auto SMB2_SHARE_TYPE_DISKTREE = SHARE_TYPE_DISKTREE;
+constexpr auto SMB2_SHARE_TYPE_HIDDEN = SHARE_TYPE_HIDDEN;
+#endif
+
+KODI::TIME::FileTime GetDirEntryTime(const smb2_stat_64& st)
 {
-  int64_t timeDate = 0;
-
-  // only stat files that can give proper responses
-  if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))
-  {
-    // if modification date is missing, use create date
-    timeDate = (st.st_mtime == 0) ? st.st_ctime : st.st_mtime;
-  }
-
+  const auto timeDate = st.smb2_mtime ? st.smb2_mtime : st.smb2_btime;
   KODI::TIME::FileTime fileTime{};
   KODI::TIME::FileTime localTime{};
   KODI::TIME::TimeTToFileTime(timeDate, &fileTime);
@@ -222,287 +221,148 @@ bool CSMBDirectory::GetDirectory(const CURL& url, CFileItemList& items)
     return listed;
   }
 
-  // the directory is read and closed on the context it was opened on
-  const CSmbContextLease context = smb.GetContext(url);
+  CURL auth = CSMB::GetAuthenticatedUrl(url);
+  const auto context = smb.GetContext(auth);
   if (!context)
-    return false;
+    return ReportError(auth, errno);
 
-  std::string strAuth;
-  SMBCFILE* dir = OpenDir(*context, url, strAuth);
-  if (!dir)
-    return false;
-
-  bool listed = true;
-  std::vector<CFileItemPtr> fileItems;
-  int closeResult = 0;
-  int closeErrno = 0;
-  smb.Call(
-      *context,
-      [&](SMBCCTX* c)
-      {
-        const libsmb_file_info* fi;
-        struct stat st;
-        while ((fi = smbc_getFunctionReaddirPlus2(c)(c, dir, &st)))
-        {
-          // We use UTF-8 internally, as does SMB
-          std::string name = fi->name;
-
-          if (name == "." || name == ".." || name == "lost+found")
-            continue;
-
-          URIUtils::AddSlashAtEnd(strRoot);
-          std::string path = strRoot + name;
-
-          int64_t size = 0;
-          const bool isDir = S_ISDIR(st.st_mode);
-          bool hidden = name.starts_with('.');
-
-          // only stat files that can give proper responses
-          if (S_ISREG(st.st_mode) || isDir)
-          {
-            // This is also present in stuct stat using S_IXOTH but given
-            // the potential for confusion, let's be explicit.
-            hidden = hidden || (fi->attrs & SMBC_DOS_MODE_HIDDEN);
-
-            size = st.st_size;
-          }
-
-          if (isDir)
-            URIUtils::AddSlashAtEnd(path);
-
-          const auto& item = fileItems.emplace_back(std::make_shared<CFileItem>(path, name));
-          item->SetDateTime(GetDirEntryTime(st));
-          item->SetFolder(isDir);
-          if (!isDir)
-            item->SetSize(size);
-
-          // raw values; the DateTime above is local-time converted
-          item->SetProperty(DIR_PROPERTY_STAT_MTIME, static_cast<int64_t>(st.st_mtime));
-          item->SetProperty(DIR_PROPERTY_STAT_CTIME, static_cast<int64_t>(st.st_ctime));
-          if (hidden)
-            item->SetProperty("file:hidden", true);
-        }
-
-        // No results from readdirplus2 suggests server or share browsing.
-        // Use smbclient's legacy API for this.
-        if (fileItems.empty())
-        {
-          if (smbc_getFunctionLseekdir(c)(c, dir, 0) < 0)
-          {
-            const int seekErrno = errno;
-            CLog::LogF(LOGERROR, "Unable to seek directory : '{}'\nunix_err:'{:x}' error: '{}'",
-                       CURL::GetRedacted(strAuth), seekErrno, strerror(seekErrno));
-            listed = false;
-          }
-          else
-          {
-            struct smbc_dirent* dirent;
-            while ((dirent = smbc_getFunctionReaddir(c)(c, dir)))
-            {
-              if (dirent->smbc_type != SMBC_FILE_SHARE && dirent->smbc_type != SMBC_SERVER)
-                continue;
-
-              // Skip hidden and Windows administrative shares (names ending with '$').
-              // These shares (C$, ADMIN$, IPC$, etc.) are not intended for browsing
-              // and are usually inaccessible.  Filtering them here keeps the listing clean.
-              const std::string shareName = dirent->name;
-              if (dirent->smbc_type == SMBC_FILE_SHARE && !shareName.empty() &&
-                  shareName.back() == '$')
-                continue;
-
-              std::string path(strRoot);
-
-              // needed for network / workgroup browsing
-              // skip if root if we are given a server
-              if (dirent->smbc_type == SMBC_SERVER)
-              {
-                /* create url with same options, user, pass.. but no filename or host*/
-                CURL rooturl(strRoot);
-                rooturl.SetFileName("");
-                rooturl.SetHostName("");
-                path = smb.URLEncode(rooturl);
-              }
-              path = URIUtils::AddFileToFolder(path, dirent->name);
-              URIUtils::AddSlashAtEnd(path);
-
-              const auto& item =
-                  fileItems.emplace_back(std::make_shared<CFileItem>(path, dirent->name));
-              item->SetFolder(true);
-            }
-          }
-        }
-
-        closeResult = smbc_getFunctionClosedir(c)(c, dir);
-        closeErrno = errno;
-      });
-  if (!listed)
-    return false;
-  items.AddItems(std::move(fileItems));
-
-  if (closeResult < 0)
+  std::unique_lock lock(*context);
+  if (url.GetShareName().empty())
   {
-    CLog::LogF(LOGERROR, "Unable to close directory : '{}'\nunix_err:'{:x}' error: '{}'",
-               CURL::GetRedacted(strAuth), closeErrno, strerror(closeErrno));
-    return true; // we already got our listing
-  }
-
-  return true;
-}
-
-/// \brief Checks authentication against SAMBA share and prompts for username and password if needed
-/// \param context the context to open it on
-/// \param strAuth The SMB style path
-/// \return the open directory, on the context, or null
-SMBCFILE* CSMBDirectory::OpenDir(CSmbContext& context, const CURL& url, std::string& strAuth)
-{
-  SMBCFILE* dir = nullptr;
-  bool guest = false;
-
-  /* make a writeable copy */
-  CURL urlIn = CSMB::GetResolvedUrl(url);
-
-  CPasswordManager::GetInstance().AuthenticateURL(urlIn);
-
-  // set the username to "guest" when not provided username
-  // which is required for passwordless or everyone access
-  if (urlIn.GetUserName().empty())
-  {
-    urlIn.SetUserName("guest");
-    urlIn.SetPassword(" ");
-    guest = true;
-  }
-
-  strAuth = smb.URLEncode(urlIn);
-
-  // remove the / or \ at the end. the samba library does not strip them off
-  // don't do this for smb:// !!
-  std::string s = strAuth;
-  int len = s.length();
-  if (len > 1 && s.at(len - 2) != '/' && (s.at(len - 1) == '/' || s.at(len - 1) == '\\'))
-  {
-    s.erase(len - 1, 1);
-  }
-
-  CLog::LogFC(LOGDEBUG, LOGSAMBA, "Using authentication url {}", CURL::GetRedacted(s));
-
-  smb.Call(context, [&](SMBCCTX* c) { dir = smbc_getFunctionOpendir(c)(c, s.c_str()); });
-  const int openErrno = errno;
-
-  while (!dir) /* only to avoid goto in following code */
-  {
-    std::string cError;
-
-    // smbc_opendir() reports failing to parse its arguments as EINVAL + 8192 + n
-    const bool invalid = openErrno == EINVAL || openErrno >= EINVAL + 8192;
-    if (openErrno == EACCES || openErrno == EPERM || openErrno == EAGAIN || invalid)
+    const auto reply = context->Call(smb2_share_enum_async, SMB2_SHARE_INFO_1);
+    if (reply.status != 0 || !reply.data)
     {
-      if (m_flags & DIR_FLAG_ALLOW_PROMPT)
-      {
-        if (guest) // clean user/pass if tried guest access and failed
-        {
-          urlIn.SetUserName("");
-          urlIn.SetPassword("");
-        }
-        RequireAuthentication(urlIn);
-      }
-      break;
+      if (reply.data && context->Get())
+        smb2_free_data(context->Get(), reply.data);
+      const int error = reply.status < 0 ? -reply.status : EIO;
+      return ReportError(auth, reply.status == WERR_ACCESS_DENIED ? EACCES : error);
     }
+    const auto addShare = [&](const char* netname, uint32_t type)
+    {
+      if (!netname || (type & 3) != SMB2_SHARE_TYPE_DISKTREE || (type & SMB2_SHARE_TYPE_HIDDEN))
+        return;
 
-    if (openErrno == ENODEV || openErrno == ENOENT)
-      cError = fmt::format(
-          fmt::runtime(CServiceBroker::GetResourcesComponent().GetLocalizeStrings().Get(770)),
-          openErrno);
-    else
-      cError = strerror(openErrno);
-
-    if (m_flags & DIR_FLAG_ALLOW_PROMPT)
-      SetErrorDialog(257, cError.c_str());
-    break;
-  }
-
-  if (!dir)
-  {
-    // write error to logfile
-    CLog::LogF(LOGERROR, "Unable to open directory : '{}'\nunix_err:'{:x}' error : '{}'",
-               CURL::GetRedacted(strAuth), openErrno, strerror(openErrno));
-  }
-
-  return dir;
-}
-
-bool CSMBDirectory::Create(const CURL& url2)
-{
-  CURL url = CSMB::GetResolvedUrl(url2);
-  CPasswordManager::GetInstance().AuthenticateURL(url);
-  std::string strFileName = smb.URLEncode(url);
-
-  const CSmbContextLease context = smb.GetContext(url2);
-  if (!context)
-    return false;
-  int result = -1;
-  smb.Call(*context,
-           [&](SMBCCTX* c) { result = smbc_getFunctionMkdir(c)(c, strFileName.c_str(), 0); });
-  bool success = (result == 0 || EEXIST == errno);
-  if (!success)
-    CLog::LogF(LOGERROR, "Error( {} )", strerror(errno));
-
-  return success;
-}
-
-bool CSMBDirectory::Remove(const CURL& url2)
-{
-  CURL url = CSMB::GetResolvedUrl(url2);
-  CPasswordManager::GetInstance().AuthenticateURL(url);
-  std::string strFileName = smb.URLEncode(url);
-
-  const CSmbContextLease context = smb.GetContext(url2);
-  if (!context)
-    return false;
-  int result = -1;
-  smb.Call(*context,
-           [&](SMBCCTX* c) { result = smbc_getFunctionRmdir(c)(c, strFileName.c_str()); });
-
-  if (result != 0 && errno != ENOENT)
-  {
-    CLog::LogF(LOGERROR, "Error( {} )", strerror(errno));
-    return false;
-  }
-
-  return true;
-}
-
-bool CSMBDirectory::Exists(const CURL& url2)
-{
-  const CSmbContextLease context = smb.GetContext(url2);
-  if (!context)
-    return false;
-
-  // A bare server URL (smb://server/) has no share to stat, so smbc_stat() fails on it
-  // even when the server is up. Count the server as existing if it can list its shares,
-  // as it does when browsing.
-  if (!url2.GetHostName().empty() && url2.GetFileName().empty())
-  {
-    std::string strAuth;
-    SMBCFILE* const dir = OpenDir(*context, url2, strAuth);
-    if (!dir)
-      return false;
-
-    smb.Call(*context, [&](SMBCCTX* c) { smbc_getFunctionClosedir(c)(c, dir); });
+      const std::string name = netname;
+      if (name.empty() || name.back() == '$')
+        return;
+      std::string path = URIUtils::AddFileToFolder(strRoot, name);
+      URIUtils::AddSlashAtEnd(path);
+      auto item = std::make_shared<CFileItem>(path, name);
+      item->SetFolder(true);
+      items.Add(item);
+    };
+#ifdef LIBSMB2_SRVSVC_V2
+    const auto* shares = static_cast<smb2_share_enum_reply*>(reply.data);
+    for (uint32_t i = 0; i < shares->entries_read; ++i)
+    {
+      const auto& share = shares->share_info.info_1[i];
+      addShare(share.netname, share.type);
+    }
+#else
+    const auto& shares = static_cast<srvsvc_NetrShareEnum_rep*>(reply.data)->ses.ShareInfo.Level1;
+    for (uint32_t i = 0; i < shares.EntriesRead; ++i)
+    {
+      const auto& share = shares.Buffer->share_info_1[i];
+      addShare(share.netname.utf8, share.type);
+    }
+#endif
+    smb2_free_data(context->Get(), reply.data);
     return true;
   }
 
-  CURL url = CSMB::GetResolvedUrl(url2);
-  CPasswordManager::GetInstance().AuthenticateURL(url);
-  std::string strFileName = smb.URLEncode(url);
+  const auto reply = context->Call(smb2_opendir_async, CSMB::Path(url).c_str());
+  if (reply.status < 0)
+    return ReportError(auth, -reply.status);
 
-  struct stat info;
-  int result = -1;
-  smb.Call(*context,
-           [&](SMBCCTX* c) { result = smbc_getFunctionStat(c)(c, strFileName.c_str(), &info); });
-  if (result != 0)
+  auto* dir = static_cast<smb2dir*>(reply.data);
+  std::vector<CFileItemPtr> fileItems;
+  URIUtils::AddSlashAtEnd(strRoot);
+  while (const auto* entry = smb2_readdir(context->Get(), dir))
+  {
+    const std::string name = entry->name;
+    if (name == "." || name == ".." || name == "lost+found")
+      continue;
+
+    const auto& st = entry->st;
+    const bool isDir = st.smb2_type == SMB2_TYPE_DIRECTORY;
+    std::string path = strRoot + name;
+    if (isDir)
+      URIUtils::AddSlashAtEnd(path);
+
+    const auto& item = fileItems.emplace_back(std::make_shared<CFileItem>(path, name));
+    item->SetDateTime(GetDirEntryTime(st));
+    item->SetFolder(isDir);
+    if (!isDir)
+      item->SetSize(st.smb2_size);
+    item->SetProperty(DIR_PROPERTY_STAT_MTIME, static_cast<int64_t>(st.smb2_mtime));
+    item->SetProperty(DIR_PROPERTY_STAT_CTIME, static_cast<int64_t>(st.smb2_ctime));
+    bool hidden = name.starts_with('.');
+#if LIBSMB2_MAJOR_VERSION >= 7
+    hidden |= (st.smb2_attributes & SMB2_FILE_ATTRIBUTE_HIDDEN) != 0;
+#endif
+    if (hidden)
+      item->SetProperty("file:hidden", true);
+  }
+  smb2_closedir(context->Get(), dir);
+  items.AddItems(std::move(fileItems));
+  return true;
+}
+
+bool CSMBDirectory::ReportError(const CURL& url, int error)
+{
+  CLog::LogF(LOGERROR, "Unable to open '{}': {}", url.GetRedacted(), strerror(error));
+  if (m_flags & DIR_FLAG_ALLOW_PROMPT)
+  {
+    if (error == EACCES || error == EPERM)
+      RequireAuthentication(url);
+    else if (error == ENODEV || error == ENOENT)
+      SetErrorDialog(
+          257,
+          fmt::format(
+              fmt::runtime(CServiceBroker::GetResourcesComponent().GetLocalizeStrings().Get(770)),
+              error));
+    else
+      SetErrorDialog(257, strerror(error));
+  }
+  return false;
+}
+
+bool CSMBDirectory::Create(const CURL& url)
+{
+  const auto context = smb.GetContext(CSMB::GetAuthenticatedUrl(url));
+  if (!context)
     return false;
+  std::unique_lock lock(*context);
+  const auto result = context->Call(smb2_mkdir_async, CSMB::Path(url).c_str());
+  return result.status == 0 || result.status == -EEXIST;
+}
 
-  return S_ISDIR(info.st_mode);
+bool CSMBDirectory::Remove(const CURL& url)
+{
+  const auto context = smb.GetContext(CSMB::GetAuthenticatedUrl(url));
+  if (!context)
+    return false;
+  std::unique_lock lock(*context);
+  const auto result = context->Call(smb2_rmdir_async, CSMB::Path(url).c_str());
+  return result.status == 0 || result.status == -ENOENT;
+}
+
+bool CSMBDirectory::Exists(const CURL& url)
+{
+  if (url.GetHostName().empty())
+    return false;
+  if (url.GetShareName().empty())
+  {
+    CFileItemList shares;
+    return GetDirectory(url, shares);
+  }
+  const auto context = smb.GetContext(CSMB::GetAuthenticatedUrl(url));
+  if (!context)
+    return false;
+  std::unique_lock lock(*context);
+  smb2_stat_64 info{};
+  return context->Call(smb2_stat_async, CSMB::Path(url).c_str(), &info).status == 0 &&
+         info.smb2_type == SMB2_TYPE_DIRECTORY;
 }
 
 IDirectory* XFILE::CreateSMBDirectory()
