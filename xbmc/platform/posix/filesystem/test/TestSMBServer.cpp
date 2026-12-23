@@ -245,6 +245,20 @@ TEST_F(TestSMBServer, AFileSeeksAndReadsWhereItWasTold)
   EXPECT_EQ(0, reader.Read(buffer.data(), buffer.size()));
 }
 
+TEST_F(TestSMBServer, PipelinedReadsAdvanceByTheContiguousBytesThroughEof)
+{
+  CSMBFile file;
+  ASSERT_TRUE(file.Open(CURL{FilePath(1)}));
+  std::vector<uint8_t> data(256 * 1024);
+  const auto offset = FILE_SIZE - 160 * 1024 - 7;
+  ASSERT_EQ(offset, file.Seek(offset));
+  ASSERT_EQ(FILE_SIZE - offset, file.Read(data.data(), data.size()));
+  EXPECT_EQ(FILE_SIZE, file.GetPosition());
+  for (size_t i = 0; i < FILE_SIZE - offset; ++i)
+    ASSERT_EQ(ByteOf(1, offset + i), data[i]) << i;
+  EXPECT_EQ(0, file.Read(data.data(), data.size()));
+}
+
 TEST_F(TestSMBServer, LargeWriteAndRenamePreserveFileContents)
 {
   CSMBFile file;

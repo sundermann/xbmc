@@ -106,10 +106,54 @@ public:
     if (offset < 0 || !size)
       return offset < 0 ? -1 : 0;
 
-    const auto count = std::min<size_t>(size, smb2_get_max_read_size(context.Get()));
-    const auto reply =
-        context.Call(smb2_pread_async, file, static_cast<uint8_t*>(buffer), count, offset);
-    return reply.status < 0 ? -1 : reply.status;
+    // libsmb2 schedules queued requests as credits become available. Keep the
+    // callbacks and their disjoint slices of the caller's buffer alive together.
+    std::array<CSmbContext::Reply, 4> replies;
+    constexpr size_t credit = 64 * 1024;
+    const size_t perRequest = smb2_get_dialect(context.Get()) == SMB2_VERSION_0202
+                                  ? credit
+                                  : ((size - 1) / (credit * replies.size()) + 1) * credit;
+    const size_t chunk = std::min<size_t>(smb2_get_max_read_size(context.Get()), perRequest);
+    if (!chunk)
+    {
+      errno = EIO;
+      return -1;
+    }
+    size_t count = 0;
+    for (size_t pos = 0; pos < size && count < replies.size(); pos += chunk)
+    {
+      auto& reply = replies[count++];
+      const int status = smb2_pread_async(context.Get(), file, static_cast<uint8_t*>(buffer) + pos,
+                                          std::min(chunk, size - pos), offset + pos,
+                                          CSmbContext::Reply::Complete, &reply);
+      if (status < 0)
+      {
+        reply = {true, status, nullptr};
+        break;
+      }
+    }
+    const std::span batch{replies.data(), count};
+    if (!context.Wait(batch))
+      return -1;
+
+    // Replies may arrive out of order. Only the contiguous prefix advances the cursor.
+    size_t bytes = 0;
+    for (const auto& reply : batch)
+    {
+      if (reply.status < 0)
+        break;
+      bytes += reply.status;
+      if (static_cast<size_t>(reply.status) < chunk)
+        break;
+    }
+    if (Seek(context, file, offset + bytes, SEEK_SET) < 0)
+      return -1;
+    if (batch.front().status < 0)
+    {
+      errno = -batch.front().status;
+      return -1;
+    }
+    return bytes;
   }
 
   ssize_t Write(CSmbContext& context, smb2fh* file, const void* buffer, size_t size) override
