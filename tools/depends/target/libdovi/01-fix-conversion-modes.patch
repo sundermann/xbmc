@@ -1,0 +1,33 @@
+Backport mode 5 from https://github.com/quietvoid/dovi_tool/commit/4781ab57819a4080d23393991c9520dde7819167
+
+--- a/dolby_vision/src/capi.rs
++++ b/dolby_vision/src/capi.rs
+@@ -178,3 +178,3 @@
+ /// The struct pointer must be valid.
+-/// The mode must be between 0 and 4.
++/// The mode must be between 0 and 5.
+ ///
+@@ -186,4 +186,5 @@
+ ///          This mode handles source profiles 5, 7 and 8.
+-///     - 3: Converts to static profile 8.4
+-///     - 4: Converts to profile 8.1 preserving luma and chroma mapping. Old mode 2 behaviour.
++///     - 3: Alias for mode 2 (profile 5 to 8.1).
++///     - 4: Converts to static profile 8.4
++///     - 5: Converts to profile 8.1 preserving luma and chroma mapping. Old mode 2 behaviour.
+ ///
+--- a/dolby_vision/src/rpu/dovi_rpu.rs
++++ b/dolby_vision/src/rpu/dovi_rpu.rs
+@@ -348,4 +348,5 @@ impl DoviRpu {
+     ///          This mode handles source profiles 5, 7 and 8.
+-    ///     - 3: Converts to static profile 8.4
+-    ///     - 4: Converts to profile 8.1 preserving luma and chroma mapping.
++    ///     - 3: Alias for mode 2 (profile 5 to 8.1).
++    ///     - 4: Converts to static profile 8.4
++    ///     - 5: Converts to profile 8.1 preserving luma and chroma mapping.
+     ///          Old mode 2 behaviour.
+--- a/dolby_vision/src/rpu/mod.rs
++++ b/dolby_vision/src/rpu/mod.rs
+@@ -42,2 +42,3 @@ impl From<u8> for ConversionMode {
+             4 => ConversionMode::To84,
++            5 => ConversionMode::To81MappingPreserved,
+             _ => ConversionMode::Lossless,

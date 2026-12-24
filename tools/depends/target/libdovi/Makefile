@@ -1,6 +1,10 @@
 include ../../Makefile.include LIBDOVI-VERSION ../../download-files.include
 DEPS = ../../Makefile.include Makefile LIBDOVI-VERSION ../../download-files.include
 
+ifeq ($(TARGET_PLATFORM),webos)
+  DEPS += 01-fix-conversion-modes.patch 02-remove-mapping-component.patch
+endif
+
 LIBDYLIB=$(PLATFORM)/dolby_vision/target/$(RUST_TARGET)/release/$(BYPRODUCT)
 
 CARGO_ENV_VARS = RUSTUP_HOME=$(NATIVEPREFIX)/.rustup \
@@ -29,6 +33,10 @@ all: .installed-$(PLATFORM)
 .configured-$(PLATFORM): $(DEPS) | $(TARBALLS_LOCATION)/$(ARCHIVE).$(HASH_TYPE)
 	rm -rf $(PLATFORM)/*; mkdir -p $(PLATFORM)
 	cd $(PLATFORM); $(ARCHIVE_TOOL) $(ARCHIVE_TOOL_FLAGS) $(TARBALLS_LOCATION)/$(ARCHIVE)
+ifeq ($(TARGET_PLATFORM),webos)
+	cd $(PLATFORM); patch -p1 -i ../01-fix-conversion-modes.patch
+	cd $(PLATFORM); patch -p1 -i ../02-remove-mapping-component.patch
+endif
 	$(CARGO) fetch  --locked $(CARGO_BASE_OPTS)
 	touch $@
 

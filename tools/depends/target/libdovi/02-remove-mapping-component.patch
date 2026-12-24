@@ -1,0 +1,31 @@
+--- a/dolby_vision/src/capi.rs
++++ b/dolby_vision/src/capi.rs
+@@ -450,2 +450,28 @@
++/// Replaces one component's reshaping curve with the profile 8.1 identity curve.
++///
++/// # Safety
++/// The pointer must be null or refer to an exclusively borrowed RPU.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dovi_rpu_remove_mapping_component(
++    ptr: *mut RpuOpaque,
++    component: u8,
++) -> i32 {
++    // SAFETY: The caller guarantees exclusive access to a non-null RPU.
++    let Some(rpu) = (unsafe { ptr.as_mut() }).and_then(|opaque| opaque.rpu.as_mut()) else {
++        return -1;
++    };
++    let Some(curve) = rpu
++        .rpu_data_mapping
++        .as_mut()
++        .and_then(|mapping| mapping.curves.get_mut(usize::from(component)))
++    else {
++        return -1;
++    };
++
++    *curve = crate::rpu::profiles::profile81::Profile81::dovi_reshaping_curve();
++    rpu.modified = true;
++    0
++}
++
+ /// # Safety
+ /// The struct pointer must be valid.
