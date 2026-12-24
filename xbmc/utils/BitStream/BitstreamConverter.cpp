@@ -398,7 +398,8 @@ bool CBitstreamConverter::BitstreamConvert(const uint8_t* pData, int iSize)
   const bool rewrite{m_removeDovi || m_removeHdr10Plus || m_convert_dovi || m_setDoviZeroLevel5};
   if (rewrite)
   {
-    const bool ok{ProcessAnnexB(m_convertPacket->data, m_convertPacket->size)};
+    const bool ok{ConvertAnnexB(
+        m_codec, {m_convertPacket->data, static_cast<size_t>(m_convertPacket->size)})};
     av_packet_unref(m_convertPacket);
     if (!ok)
       return false;
@@ -420,15 +421,16 @@ bool CBitstreamConverter::BitstreamConvert(const uint8_t* pData, int iSize)
   return true;
 }
 
-bool CBitstreamConverter::ProcessAnnexB(const uint8_t* data, int size)
+bool CBitstreamConverter::ConvertAnnexB(AVCodecID codec, std::span<const uint8_t> data)
 {
-  if (!data || size <= 0)
+  m_convertBuffer = nullptr;
+  m_convertSize = 0;
+  if (data.empty() || data.size() > std::numeric_limits<int>::max())
     return false;
 
   using namespace KODI::UTILS::BITSTREAM;
 
-  CNalUnitReader reader(m_codec == AV_CODEC_ID_H264 ? NalCodec::H264 : NalCodec::HEVC,
-                        {data, static_cast<size_t>(size)}, 0);
+  CNalUnitReader reader(codec == AV_CODEC_ID_H264 ? NalCodec::H264 : NalCodec::HEVC, data, 0);
   NalUnit unit;
 
 #ifdef HAVE_LIBDOVI
@@ -436,7 +438,7 @@ bool CBitstreamConverter::ProcessAnnexB(const uint8_t* data, int size)
 #endif
 
   m_rewriteBuffer.clear();
-  m_rewriteBuffer.reserve(static_cast<size_t>(size));
+  m_rewriteBuffer.reserve(data.size());
   // By convention the Dolby Vision RPU is the last NAL of the access unit, only followed by end of
   // sequence/bitstream NALs, and decoders and tools commonly rely on it. Move NALs following the
   // RPU in front of it.

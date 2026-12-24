@@ -261,6 +261,25 @@ TEST(TestBitstreamConverter, HevcExtradataContainsOnlyParameterSets)
   EXPECT_EQ(end, std::search(begin, end, hdr10Plus.begin(), hdr10Plus.end()));
 }
 
+TEST(TestBitstreamConverter, HevcAnnexBDoviFallback)
+{
+  CBitstreamConverter converter;
+  converter.SetConvertDovi(true);
+
+  constexpr uint8_t base[]{0, 0, 0, 1, 0x26, 1, 0x80};
+  constexpr uint8_t enhancement[]{0, 0, 1, 0x7e, 1, 0x26, 1, 0x80};
+  std::vector<uint8_t> packet(std::begin(base), std::end(base));
+  packet.insert(packet.end(), std::begin(enhancement), std::end(enhancement));
+
+  ASSERT_TRUE(converter.ConvertAnnexB(AV_CODEC_ID_HEVC, packet));
+  ASSERT_EQ(std::size(base), converter.GetConvertSize());
+  EXPECT_TRUE(std::equal(std::begin(base), std::end(base), converter.GetConvertBuffer()));
+
+  EXPECT_FALSE(converter.ConvertAnnexB(AV_CODEC_ID_HEVC, enhancement));
+  EXPECT_EQ(0, converter.GetConvertSize());
+  EXPECT_EQ(nullptr, converter.GetConvertBuffer());
+}
+
 TEST(TestBitstreamConverter, HevcDoviRpuIsLastNal)
 {
   const auto extraData = MakeHvcc(4, {{0x40, 1, 0x80}, {0x42, 1, 0x80}, {0x44, 1, 0x80}});

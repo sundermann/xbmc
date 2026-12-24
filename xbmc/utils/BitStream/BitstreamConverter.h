@@ -11,6 +11,7 @@
 #include "HevcSei.h"
 #include "cores/FFmpeg.h"
 
+#include <span>
 #include <stdint.h>
 #include <vector>
 
@@ -44,6 +45,8 @@ public:
   void Close();
   bool NeedConvert() const { return m_convert_bitstream; }
   bool Convert(uint8_t* pData, int iSize);
+  //! Apply the configured NAL rewrites to an already framed access unit without a bitstream filter.
+  bool ConvertAnnexB(AVCodecID codec, std::span<const uint8_t> data);
   uint8_t* GetConvertBuffer() const;
   int GetConvertSize() const;
   uint8_t* GetExtraData();
@@ -86,7 +89,6 @@ private:
   bool BitstreamConvertInit(const char* filterName, const uint8_t* extraData, int extraDataSize);
   bool HasRecoveryPoint(const uint8_t* data, int size);
   bool BitstreamConvert(const uint8_t* pData, int iSize);
-  bool ProcessAnnexB(const uint8_t* data, int size);
 
   AVBSFContext* m_bitstreamFilter{nullptr};
   AVPacket* m_convertPacket{nullptr};
