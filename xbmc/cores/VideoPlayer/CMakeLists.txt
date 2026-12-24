@@ -71,11 +71,19 @@ set(HEADERS AudioSinkAE.h
             Interface/TimingConstants.h)
 
 if("webos" IN_LIST CORE_PLATFORM_NAME_LC)
-    list(APPEND SOURCES DolbyVisionFELWebOS.cpp
-                        MediaPipelineWebOS.cpp
+    list(APPEND SOURCES MediaPipelineWebOS.cpp
                         VideoPlayerAudioWebOS.cpp
                         VideoPlayerVideoWebOS.cpp
-                        VideoPlayerWebOS.cpp
+                        VideoPlayerWebOS.cpp)
+    list(APPEND HEADERS MediaPipelineWebOS.h
+                        VideoPlayerAudioWebOS.h
+                        VideoPlayerVideoWebOS.h
+                        VideoPlayerWebOS.h)
+endif()
+
+if(TARGET_WEBOS AND TARGET ${APP_NAME_LC}::LibDovi AND LIBDOVI_HAS_COMPONENT_MAPPING)
+    set_property(SOURCE MediaPipelineWebOS.cpp APPEND PROPERTY COMPILE_DEFINITIONS HAVE_WEBOS_FEL)
+    list(APPEND SOURCES DolbyVisionFELWebOS.cpp
                         DolbyVision/Cabac.cpp
                         DolbyVision/Metadata.cpp
                         DolbyVision/ParameterSets.cpp
@@ -83,10 +91,6 @@ if("webos" IN_LIST CORE_PLATFORM_NAME_LC)
                         DolbyVision/ShvcConverter.cpp
                         DolbyVision/Slice.cpp)
     list(APPEND HEADERS DolbyVisionFELWebOS.h
-                        MediaPipelineWebOS.h
-                        VideoPlayerAudioWebOS.h
-                        VideoPlayerVideoWebOS.h
-                        VideoPlayerWebOS.h
                         DolbyVision/BitWriter.h
                         DolbyVision/Hevc.h
                         DolbyVision/ShvcConverter.h)

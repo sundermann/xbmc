@@ -169,7 +169,7 @@ struct Metadata
   Bytes compositeRpu;
   std::optional<std::array<Weight, 3>> weights;
 
-  static Metadata Parse(ByteView rbsp, bool allowBaseOnly);
+  static Metadata Parse(ByteView nal, bool allowBaseOnly);
 };
 
 struct Slice

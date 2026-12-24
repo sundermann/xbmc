@@ -7,104 +7,76 @@
  */
 
 #include "Hevc.h"
-#include "utils/Crc32.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <utility>
+#include <memory>
+#include <numeric>
+#include <string_view>
+
+#include <libdovi/rpu_parser.h>
 
 namespace KODI::VIDEO::DOVI
 {
 namespace
 {
-uint32_t Checksum(ByteView data)
+template<typename T>
+auto DoviPtr(T* value, void (*release)(T*))
 {
-  Crc32 crc;
-  crc.Compute(reinterpret_cast<const char*>(data.data()), data.size());
-  return crc;
+  return std::unique_ptr<T, decltype(release)>(value, release);
 }
-
-double Coefficient(CBitReader& reader, unsigned int precision, bool isSigned)
-{
-  const double integer = isSigned ? static_cast<double>(reader.ReadSE()) : reader.ReadUE();
-  return integer +
-         std::ldexp(static_cast<double>(reader.ReadBits(precision)), -static_cast<int>(precision));
-}
-
-struct BitRange
-{
-  size_t first;
-  size_t end;
-};
-
-struct Piece
-{
-  double constant;
-  unsigned int terms;
-  unsigned int order;
-  std::array<std::array<double, 7>, 3> coefficients;
-};
 
 struct Curve
 {
-  unsigned int count;
+  const DoviReshapingCurve& mapping;
+  double scale;
   std::array<int, 9> pivots;
-  std::array<Piece, 8> pieces;
-  BitRange pivotBits;
-  BitRange mappingBits;
 
-  void ReadPivots(CBitReader& reader)
+  Curve(const DoviReshapingCurve& curve, double scale) : mapping(curve), scale(scale)
   {
-    pivotBits.first = reader.Position();
-    count = reader.ReadUE(7) + 1;
-    int pivot = 0;
-    for (unsigned int i = 0; i <= count; ++i)
-    {
-      pivot += reader.ReadBits(10);
-      pivots[i] = pivot;
-    }
-    pivotBits.end = reader.Position();
-  }
-
-  void ReadMapping(CBitReader& reader, unsigned int precision)
-  {
-    mappingBits.first = reader.Position();
-    for (Piece& piece : std::span(pieces).first(count))
-    {
-      const bool mmr = reader.ReadUE(1) != 0;
-      piece.terms = mmr ? 7 : 1;
-      piece.order = (mmr ? reader.ReadBits(2) : reader.ReadUE(1)) + 1;
-      if (reader.Error() || piece.order > 3)
-        Invalid("Invalid RPU mapping order");
-      if (!mmr && piece.order == 1 && reader.ReadBits(1))
-        Unsupported("Interpolated RPU mapping");
-      piece.constant = Coefficient(reader, precision, true);
-      for (auto& row : std::span(piece.coefficients).first(piece.order))
-        for (auto& coefficient : std::span(row).first(piece.terms))
-          coefficient = Coefficient(reader, precision, true);
-    }
-    mappingBits.end = reader.Position();
+    const auto& deltas = mapping.pivots;
+    if (deltas.len < 2 || deltas.len > pivots.size())
+      Invalid("Invalid RPU reshaping curve");
+    std::partial_sum(deltas.data, deltas.data + deltas.len, pivots.begin());
   }
 
   double Evaluate(size_t component, double y, double u, double v) const
   {
-    std::array values{y, u, v, y * u, y * v, u * v, y * u * v};
+    const std::array values{y, u, v, y * u, y * v, u * v, y * u * v};
     const double input = values[component];
     const auto first = pivots.begin() + 1;
-    const auto end = std::upper_bound(first, pivots.begin() + count, input * 1024);
-    const Piece& piece = pieces[end - first];
-    if (piece.terms == 1)
-      values[0] = std::clamp(input, pivots[0] / 1024.0, pivots[count] / 1024.0);
+    const auto last = pivots.begin() + mapping.pivots.len - 1;
+    const size_t piece = std::upper_bound(first, last, input * 1024) - first;
 
-    double result = piece.constant;
-    for (unsigned int j = 0; j < piece.terms; ++j)
+    double result;
+    if (const auto* poly = mapping.polynomial)
     {
+      const auto& integers = *poly->poly_coef_int.list[piece];
+      const auto& fractions = *poly->poly_coef.list[piece];
+      const double x = std::clamp(input, pivots.front() / 1024.0, *last / 1024.0);
+      result = integers.data[0] + scale * fractions.data[0];
       double power = 1;
-      for (unsigned int i = 0; i < piece.order; ++i)
+      for (size_t i = 1; i < integers.len; ++i)
       {
-        power *= values[j];
-        result += piece.coefficients[i][j] * power;
+        power *= x;
+        result += (integers.data[i] + scale * fractions.data[i]) * power;
+      }
+    }
+    else
+    {
+      const auto& mmr = *mapping.mmr;
+      const auto& integers = *mmr.mmr_coef_int.list[piece];
+      const auto& fractions = *mmr.mmr_coef.list[piece];
+      result = mmr.mmr_constant_int.data[piece] + scale * mmr.mmr_constant.data[piece];
+      for (size_t j = 0; j < values.size(); ++j)
+      {
+        double power = 1;
+        for (size_t i = 0; i < integers.len; ++i)
+        {
+          power *= values[j];
+          result += (integers.list[i]->data[j] + scale * fractions.list[i]->data[j]) * power;
+        }
       }
     }
     return std::clamp(result, 0.0, 1.0);
@@ -173,169 +145,83 @@ Weight Prediction(const Curve& curve, size_t component, double slope)
                   1024 * center / samples, true);
 }
 
-void CopyDisplayMetadata(CBitWriter& output, ByteView payload, size_t start)
+std::optional<std::array<Weight, 3>> PredictionWeights(const DoviRpuDataHeader& header,
+                                                       const DoviRpuDataMapping& mapping)
 {
-  CBitReader reader(payload);
-  reader.SkipBits(start);
-  for (int i = 0; i < 3; ++i)
-    reader.SkipUE();
-  reader.SkipBits(509);
+  if (!header.el_type || std::string_view(header.el_type) != "FEL" || !mapping.nlq)
+    return std::nullopt;
 
-  // Re-align each group of metadata blocks after changing the mapping length.
-  do
+  const auto& nlq = *mapping.nlq;
+  const double scale = std::ldexp(1.0, -static_cast<int>(header.coefficient_log2_denom));
+  std::array<Weight, 3> weights;
+  for (size_t i = 0; i < weights.size(); ++i)
   {
-    const uint32_t count = reader.ReadUE();
-    output.Copy(payload, start, reader.Position());
-    output.Align();
-    reader.ByteAlign();
-    start = reader.Position();
-    for (uint32_t i = 0; i < count && !reader.Error(); ++i)
-    {
-      const size_t length = reader.ReadUE();
-      if (length >= reader.BitsLeft() / 8)
-        Invalid("Truncated RPU metadata block");
-      reader.SkipBits((length + 1) * 8);
-    }
-    output.Copy(payload, start, reader.Position());
-    start = reader.Position();
-  } while (!reader.Error() && reader.BitsLeft() >= 16);
-
-  if (reader.Error())
-    Invalid("Invalid RPU display metadata");
+    const double maximum = nlq.vdr_in_max_int[i] + scale * nlq.vdr_in_max[i];
+    const double slope = nlq.linear_deadzone_slope_int[i] + scale * nlq.linear_deadzone_slope[i];
+    if (nlq.nlq_offset[i] != 512 || nlq.linear_deadzone_threshold_int[i] != 0 ||
+        nlq.linear_deadzone_threshold[i] != 0 || slope > 1.0 / 1024 || maximum < 511.5 * slope)
+      return std::nullopt;
+    weights[i] = Prediction(Curve(mapping.curves[i], scale), i, slope);
+  }
+  return weights;
 }
 
-struct Mapping
+Bytes WriteRpu(DoviRpuOpaque* rpu)
 {
-  std::array<Curve, 3> curves;
-  size_t flags;
-  size_t mappingStart;
-  size_t metadataStart;
-  unsigned int precision;
-  bool displayMetadata;
+  const auto data = DoviPtr(dovi_write_unspec62_nalu(rpu), dovi_data_free);
+  if (!data)
+    Invalid("Failed to write Dolby Vision RPU");
 
-  Bytes Profile8(ByteView payload, std::span<const Weight> weights = {}) const
-  {
-    CBitWriter output;
-    output.Write(0x19, 8);
-    output.Copy(payload, 0, flags);
-    output.Write(1, 2); // Disable residual processing in the display.
-    output.Copy(payload, flags + 2, mappingStart);
-    for (size_t i = 0; i < curves.size(); ++i)
-    {
-      if (!weights.empty() && weights[i].identity)
-      {
-        output.WriteUE(0);
-        output.Write(0, 10);
-        output.Write(1023, 10);
-      }
-      else
-        output.Copy(payload, curves[i].pivotBits.first, curves[i].pivotBits.end);
-    }
-    output.WriteUE(0);
-    output.WriteUE(0);
-    for (size_t i = 0; i < curves.size(); ++i)
-    {
-      if (!weights.empty() && weights[i].identity)
-      {
-        output.WriteUE(0);
-        output.WriteUE(0);
-        output.Flag(false);
-        output.WriteSE(0);
-        output.Write(0, precision);
-        output.WriteSE(1);
-        output.Write(0, precision);
-      }
-      else
-        output.Copy(payload, curves[i].mappingBits.first, curves[i].mappingBits.end);
-    }
-    if (displayMetadata)
-      CopyDisplayMetadata(output, payload, metadataStart);
-    output.Align();
-    output.Write(Checksum(output.Data().subspan(1)), 32);
-    output.Write(0x80, 8);
-    return std::move(output).Take();
-  }
-};
+  Bytes nal{0, 0, 0, 1};
+  nal.insert(nal.end(), data->data, data->data + data->len);
+  return nal;
+}
 } // namespace
 
-Metadata Metadata::Parse(ByteView rbsp, bool allowBaseOnly)
+Metadata Metadata::Parse(ByteView nal, bool allowBaseOnly)
 {
-  if (rbsp.size() < 7 || rbsp.front() != 0x19 || rbsp.back() != 0x80)
-    Invalid("Invalid RPU framing");
-  const auto payload = rbsp.subspan(1, rbsp.size() - 6);
-  if (Checksum(payload) != CBitReader(rbsp.last(5)).ReadBits(32))
-    Invalid("RPU checksum mismatch");
+  constexpr size_t MAX_RPU_NAL_SIZE = 96 * 1024;
+  if (nal.size() > MAX_RPU_NAL_SIZE)
+    Invalid("RPU too large");
 
-  CBitReader reader(payload);
-  if (reader.ReadBits(6) != 2)
-    Unsupported("Unknown RPU type");
-  reader.SkipBits(19);
-  if (!reader.ReadBits(1))
-    Unsupported("Missing RPU sequence information");
-  reader.SkipBits(1);
-  if (reader.ReadBits(2))
-    Unsupported("Floating point RPU coefficients");
-  Mapping mapping;
-  mapping.precision = reader.ReadUE(32);
-  if (mapping.precision < 13)
-    Invalid("Invalid RPU coefficient precision");
-  reader.SkipBits(3);
-  if (reader.ReadUE() != 2 || (reader.ReadUE() & 255) != 2)
-    Unsupported("Expected 10-bit Dolby Vision");
-  reader.SkipUE();
-  reader.SkipBits(1);
-  if (reader.ReadBits(3))
-    Unsupported("Compressed RPU metadata");
-  mapping.flags = reader.Position();
-  reader.SkipBits(1);
-  const bool residual = !reader.ReadBits(1);
-  mapping.displayMetadata = reader.ReadBits(1);
-  if (reader.ReadBits(1))
-    Unsupported("RPU references a previous mapping");
-  for (int i = 0; i < 3; ++i)
-    reader.SkipUE();
-  mapping.mappingStart = reader.Position();
-  for (auto& curve : mapping.curves)
-    curve.ReadPivots(reader);
-  if (residual)
-    reader.SkipBits(23);
-  if (reader.ReadUE() || reader.ReadUE())
-    Unsupported("Partitioned RPU mapping");
-  for (auto& curve : mapping.curves)
-    curve.ReadMapping(reader, mapping.precision);
+  const auto rpu = DoviPtr(dovi_parse_unspec62_nalu(nal.data(), nal.size()), dovi_rpu_free);
+  if (!rpu || dovi_rpu_get_error(rpu.get()))
+    Invalid("Invalid Dolby Vision RPU");
 
-  std::array<double, 3> slopes{};
-  std::string_view reason = residual ? "" : "No residual";
-  if (residual)
+  const auto header = DoviPtr(dovi_rpu_get_header(rpu.get()), dovi_rpu_free_header);
+  if (!header || (header->guessed_profile != 7 && header->guessed_profile != 8) ||
+      header->use_prev_vdr_rpu_flag || header->coefficient_data_type != 0 ||
+      header->coefficient_log2_denom < 13)
+    Unsupported("Unsupported Dolby Vision RPU header");
+
+  const auto mapping = DoviPtr(dovi_rpu_get_data_mapping(rpu.get()), dovi_rpu_free_data_mapping);
+  if (!mapping || mapping->num_x_partitions_minus1 || mapping->num_y_partitions_minus1)
+    Unsupported("Missing or partitioned RPU mapping");
+
+  for (const auto& curve : mapping->curves)
   {
-    for (auto& slope : slopes)
-    {
-      const auto center = reader.ReadBits(10);
-      const double maximum = Coefficient(reader, mapping.precision, false);
-      slope = Coefficient(reader, mapping.precision, false);
-      const double threshold = Coefficient(reader, mapping.precision, false);
-      if (center == 0 && slope == 0 && threshold == 0)
-        reason = "Minimal enhancement layer";
-      else if (reason.empty() &&
-               (center != 512 || threshold != 0 || slope > 1.0 / 1024 || maximum < 511.5 * slope))
-        reason = "Unsupported residual scaling";
-    }
+    if (curve.polynomial && curve.mmr)
+      Unsupported("Mixed RPU mapping methods");
   }
-  if (reader.Error())
-    Invalid("Truncated RPU");
-  if (!reason.empty() && !allowBaseOnly)
-    Unsupported(reason);
 
-  mapping.metadataStart = reader.Position();
   Metadata result;
-  result.baseRpu = mapping.Profile8(payload);
-  if (reason.empty())
+  result.weights = PredictionWeights(*header, *mapping);
+  if (!result.weights && !allowBaseOnly)
+    Unsupported("No supported full enhancement layer");
+
+  constexpr uint8_t PROFILE_81_KEEP_MAPPING = 5;
+  if (dovi_convert_rpu_with_mode(rpu.get(), PROFILE_81_KEEP_MAPPING) != 0)
+    Unsupported("Cannot convert RPU to profile 8.1");
+  result.baseRpu = WriteRpu(rpu.get());
+
+  if (result.weights && std::ranges::any_of(*result.weights, &Weight::identity))
   {
-    auto& weights = result.weights.emplace();
-    for (size_t i = 0; i < weights.size(); ++i)
-      weights[i] = Prediction(mapping.curves[i], i, slopes[i]);
-    if (std::ranges::any_of(weights, &Weight::identity))
-      result.compositeRpu = mapping.Profile8(payload, weights);
+    for (size_t i = 0; i < result.weights->size(); ++i)
+    {
+      if ((*result.weights)[i].identity && dovi_rpu_remove_mapping_component(rpu.get(), i) != 0)
+        Invalid("Failed to reset RPU mapping");
+    }
+    result.compositeRpu = WriteRpu(rpu.get());
   }
   return result;
 }

@@ -18,7 +18,7 @@ if(TARGET ${APP_NAME_LC}::Bluray)
   list(APPEND SOURCES TestDVDInputStreamBluray.cpp)
 endif()
 
-if("webos" IN_LIST CORE_PLATFORM_NAME_LC)
+if(TARGET_WEBOS AND TARGET ${APP_NAME_LC}::LibDovi AND LIBDOVI_HAS_COMPONENT_MAPPING)
   list(APPEND SOURCES TestShvcConverter.cpp)
 endif()
 

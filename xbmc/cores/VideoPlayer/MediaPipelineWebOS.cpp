@@ -1153,8 +1153,10 @@ void CMediaPipelineWebOS::SetupBitstreamConverter(CDVDStreamInfo& hint)
           // set profile 8 and single layer when converting
           if (!removeDovi && hint.dovi.dv_profile == 7 && (hint.dovi.el_present_flag || convertDovi))
           {
+#ifdef HAVE_WEBOS_FEL
             m_tryFEL = m_webOSVersion >= 10 && hint.dovi.el_present_flag && !convertDovi &&
                        !doviZeroLevel5 && hint.hdrType == StreamHdrType::HDR_TYPE_DOLBYVISION;
+#endif
             m_bitstream->SetConvertDovi(true);
             hint.dovi.dv_profile = 8;
             hint.dovi.el_present_flag = false;
@@ -1988,6 +1990,7 @@ void CMediaPipelineWebOS::PlayerCallback(int32_t type, const int64_t numValue, c
       m_pipeline = pipeline->GetGStreamerElements(
           {0, MIN_SRC_BUFFER_LEVEL_VIDEO, MAX_SRC_BUFFER_LEVEL_VIDEO, MAX_BUFFER_LEVEL});
 
+#ifdef HAVE_WEBOS_FEL
       // Preserve the enhancement layer only once conversion after h265parse is available.
       if (m_tryFEL)
       {
@@ -1997,6 +2000,7 @@ void CMediaPipelineWebOS::PlayerCallback(int32_t type, const int64_t numValue, c
         else
           CLog::LogF(LOGWARNING, "FEL converter unavailable, using single-layer Dolby Vision");
       }
+#endif
 
       if (acb)
       {

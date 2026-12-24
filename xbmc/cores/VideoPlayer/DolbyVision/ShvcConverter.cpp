@@ -54,18 +54,6 @@ int LeadingPictures(const std::deque<Frame>& frames, LayerId id, bool draining)
   }
   return draining || frames.size() > MAX_LEADING ? static_cast<int>(frames.size() - 1) : UNKNOWN;
 }
-
-std::shared_ptr<const Metadata> ReadMetadata(ByteView payload, bool opened)
-{
-  constexpr size_t MAX_RPU = 65536;
-  if (payload.size() > MAX_RPU * 3 / 2)
-    Invalid("RPU too large");
-  Bytes rbsp;
-  UTILS::BITSTREAM::RemoveEmulationPrevention(payload, 0, rbsp);
-  if (rbsp.size() > MAX_RPU)
-    Invalid("RPU too large");
-  return std::make_shared<Metadata>(Metadata::Parse(rbsp, opened));
-}
 } // namespace
 
 class CShvcConverter::CImpl
@@ -159,7 +147,7 @@ void CShvcConverter::CImpl::ReadNal(ByteView nal, LayerId id, Frame& frame)
     else if (type == EOS || type == EOB)
       layer.Restart();
     else if (type == RPU && m_wrapped)
-      frame.metadata = ReadMetadata(nal.subspan(2), m_opened);
+      frame.metadata = std::make_shared<Metadata>(Metadata::Parse(nal, m_opened));
   }
   catch (const StreamError&)
   {
@@ -426,7 +414,7 @@ void CShvcConverter::CImpl::Composite(HeldPicture& base, HeldPicture* residual)
   {
     const auto& rpu =
         blend && !blend->compositeRpu.empty() ? blend->compositeRpu : metadata->baseRpu;
-    AppendNal(unit, RPU, RESIDUAL, 0, rpu);
+    Append(unit, rpu);
   }
   if (residual)
   {
