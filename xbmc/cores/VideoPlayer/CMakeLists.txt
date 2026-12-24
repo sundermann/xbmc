@@ -74,11 +74,20 @@ if("webos" IN_LIST CORE_PLATFORM_NAME_LC)
     list(APPEND SOURCES MediaPipelineWebOS.cpp
                         VideoPlayerAudioWebOS.cpp
                         VideoPlayerVideoWebOS.cpp
-                        VideoPlayerWebOS.cpp)
+                        VideoPlayerWebOS.cpp
+                        DolbyVision/Cabac.cpp
+                        DolbyVision/Metadata.cpp
+                        DolbyVision/ParameterSets.cpp
+                        DolbyVision/Pictures.cpp
+                        DolbyVision/ShvcConverter.cpp
+                        DolbyVision/Slice.cpp)
     list(APPEND HEADERS MediaPipelineWebOS.h
                         VideoPlayerAudioWebOS.h
                         VideoPlayerVideoWebOS.h
-                        VideoPlayerWebOS.h)
+                        VideoPlayerWebOS.h
+                        DolbyVision/BitWriter.h
+                        DolbyVision/Hevc.h
+                        DolbyVision/ShvcConverter.h)
 endif()
 
 if(CORE_SYSTEM_NAME STREQUAL wasm)
