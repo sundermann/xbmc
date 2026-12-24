@@ -575,6 +575,7 @@ private:
   CDVDStreamInfo m_audioHint;
   CDVDStreamInfo m_videoHint;
   std::unique_ptr<CBitstreamConverter> m_bitstream{nullptr};
+  bool m_tryFEL{false};
   std::unique_ptr<CDVDAudioCodec> m_audioCodec{nullptr};
   std::unique_ptr<ActiveAE::CActiveAEBufferPool> m_encoderBuffers{nullptr};
   std::unique_ptr<ActiveAE::CActiveAEBufferPoolResample> m_audioResample{nullptr};

@@ -71,7 +71,8 @@ set(HEADERS AudioSinkAE.h
             Interface/TimingConstants.h)
 
 if("webos" IN_LIST CORE_PLATFORM_NAME_LC)
-    list(APPEND SOURCES MediaPipelineWebOS.cpp
+    list(APPEND SOURCES DolbyVisionFELWebOS.cpp
+                        MediaPipelineWebOS.cpp
                         VideoPlayerAudioWebOS.cpp
                         VideoPlayerVideoWebOS.cpp
                         VideoPlayerWebOS.cpp
@@ -81,7 +82,8 @@ if("webos" IN_LIST CORE_PLATFORM_NAME_LC)
                         DolbyVision/Pictures.cpp
                         DolbyVision/ShvcConverter.cpp
                         DolbyVision/Slice.cpp)
-    list(APPEND HEADERS MediaPipelineWebOS.h
+    list(APPEND HEADERS DolbyVisionFELWebOS.h
+                        MediaPipelineWebOS.h
                         VideoPlayerAudioWebOS.h
                         VideoPlayerVideoWebOS.h
                         VideoPlayerWebOS.h

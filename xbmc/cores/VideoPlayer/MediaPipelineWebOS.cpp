@@ -16,6 +16,7 @@
 #include "DVDCodecs/DVDFactoryCodec.h"
 #include "DVDDemuxers/DVDDemuxUtils.h"
 #include "DVDOverlayContainer.h"
+#include "DolbyVisionFELWebOS.h"
 #include "Interface/TimingConstants.h"
 #include "Process/ProcessInfo.h"
 #include "ServiceBroker.h"
@@ -418,7 +419,9 @@ bool CMediaPipelineWebOS::OpenVideoStream(CDVDStreamInfo hint)
       m_timing.fedVideoPts = NO_PTS;
     }
     m_videoClosed = false;
-    if (m_videoHint.codec == hint.codec && m_videoHint.hdrType == hint.hdrType)
+    // The decoder keeps its SHVC mode for the lifetime of the pipeline.
+    if (m_videoHint.codec == hint.codec && m_videoHint.hdrType == hint.hdrType && !m_tryFEL &&
+        (m_webOSVersion < 10 || hint.dovi.dv_profile != 7))
     {
       CWorkerGate::Lock videoLock(m_videoGate);
       SetupBitstreamConverter(hint);
@@ -441,7 +444,6 @@ bool CMediaPipelineWebOS::OpenVideoStream(CDVDStreamInfo hint)
       return ConfigureRenderer(hint, fps);
     }
 
-    // Different codec => unload the current stream
     Unload(true);
 
     m_mediaAPIs = std::make_unique<StarfishMediaAPIs>();
@@ -1119,10 +1121,10 @@ std::string CMediaPipelineWebOS::SetupAudio(CDVDStreamInfo& audioHint, CVariant&
 void CMediaPipelineWebOS::SetupBitstreamConverter(CDVDStreamInfo& hint)
 {
   m_bitstream.reset();
+  m_tryFEL = false;
 
   const std::shared_ptr<CSettings> settings = CServiceBroker::GetSettingsComponent()->GetSettings();
-  const bool convertDovi =
-      hint.dovi.el_present_flag || settings->GetBool(CSettings::SETTING_VIDEOPLAYER_CONVERTDOVI);
+  const bool convertDovi = settings->GetBool(CSettings::SETTING_VIDEOPLAYER_CONVERTDOVI);
   const bool doviZeroLevel5 = settings->GetBool(CSettings::SETTING_VIDEOPLAYER_DOVIZEROLEVEL5);
 
   const std::shared_ptr allowedHdrFormatsSetting(std::dynamic_pointer_cast<CSettingList>(
@@ -1149,8 +1151,10 @@ void CMediaPipelineWebOS::SetupBitstreamConverter(CDVDStreamInfo& hint)
 
           // Only set for profile 7, container hint allows to skip parsing unnecessarily
           // set profile 8 and single layer when converting
-          if (!removeDovi && convertDovi && hint.dovi.dv_profile == 7)
+          if (!removeDovi && hint.dovi.dv_profile == 7 && (hint.dovi.el_present_flag || convertDovi))
           {
+            m_tryFEL = m_webOSVersion >= 10 && hint.dovi.el_present_flag && !convertDovi &&
+                       !doviZeroLevel5 && hint.hdrType == StreamHdrType::HDR_TYPE_DOLBYVISION;
             m_bitstream->SetConvertDovi(true);
             hint.dovi.dv_profile = 8;
             hint.dovi.el_present_flag = false;
@@ -1983,6 +1987,16 @@ void CMediaPipelineWebOS::PlayerCallback(int32_t type, const int64_t numValue, c
           static_cast<mediapipeline::CustomPipeline*>(player->getPipeline().get());
       m_pipeline = pipeline->GetGStreamerElements(
           {0, MIN_SRC_BUFFER_LEVEL_VIDEO, MAX_SRC_BUFFER_LEVEL_VIDEO, MAX_BUFFER_LEVEL});
+
+      // Preserve the enhancement layer only once conversion after h265parse is available.
+      if (m_tryFEL)
+      {
+        if (m_pipeline &&
+            KODI::WEBOS::AttachDolbyVisionFEL(m_pipeline->videoParse, m_pipeline->videoDecoder))
+          m_bitstream->SetConvertDovi(false);
+        else
+          CLog::LogF(LOGWARNING, "FEL converter unavailable, using single-layer Dolby Vision");
+      }
 
       if (acb)
       {
