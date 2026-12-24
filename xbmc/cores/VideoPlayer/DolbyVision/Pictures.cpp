@@ -83,7 +83,7 @@ void CLayer::Hold(Picture& picture,
     const auto poc = picture.poc + ref.delta;
     if (poc == parked)
       Invalid("Reference to a reserved picture");
-    next.push_back({poc, -1, 0, {}, false});
+    next.push_back({poc, -1, TRAIL_N, {}, false});
   }
   for (const auto& previous : held)
   {
@@ -168,7 +168,7 @@ void CLayer::WriteComposite(Bytes& unit,
   if (blend)
     WritePrediction(bits, *blend->weights);
   bits.WriteUE(4); // One merge candidate.
-  const int type = source.type >= RADL_N && source.type <= RASL_R ? source.type & ~1 : 0;
+  const int type = source.type >= RADL_N && source.type <= RASL_R ? source.type & ~1 : TRAIL_N;
   FinishSlice(unit, std::move(bits), type, m_id, temporalId, m_skipSlice);
 }
 } // namespace KODI::VIDEO::DOVI

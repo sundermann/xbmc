@@ -36,7 +36,8 @@ constexpr bool CanHide(LayerId layer, Decoder decoder)
 
 enum NalType : uint8_t
 {
-  TRAIL_R = 1,
+  TRAIL_N = 0,
+  TRAIL_R,
   RADL_N = 6,
   RADL_R,
   RASL_N,
@@ -213,7 +214,7 @@ struct HeldPicture
 {
   int64_t poc;
   int64_t pts{-1};
-  int type{0};
+  int type{TRAIL_N};
   std::shared_ptr<const Metadata> metadata;
   bool waiting{false};
 };

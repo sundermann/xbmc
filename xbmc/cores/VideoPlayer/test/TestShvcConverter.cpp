@@ -6,6 +6,7 @@
  *  See LICENSES/README.md for more information.
  */
 
+#include "cores/VideoPlayer/DolbyVision/Hevc.h"
 #include "cores/VideoPlayer/DolbyVision/ShvcConverter.h"
 #include "utils/BitStream/NalUnits.h"
 
@@ -19,6 +20,8 @@
 namespace
 {
 using KODI::VIDEO::DOVI::CShvcConverter;
+using KODI::VIDEO::DOVI::LayerId;
+using KODI::VIDEO::DOVI::NalType;
 using namespace KODI::UTILS::BITSTREAM;
 
 // Synthetic Main 10 parameter sets and IDR headers. Single-byte payloads
@@ -76,7 +79,7 @@ TEST(TestShvcConverter, RewritesLayersAndOutputsComposite)
     std::vector<uint8_t> payloads;
     while (reader.Next(nal))
     {
-      if (nal.type == 21)
+      if (nal.type == NalType::CRA)
       {
         EXPECT_EQ(payloads.size(), nal.layerId);
         const auto data = WithoutTrailingZeros(nal.data);
@@ -95,12 +98,14 @@ TEST(TestShvcConverter, RewritesLayersAndOutputsComposite)
     while (output.Next(nal))
     {
       types.push_back(nal.type);
-      if (nal.type == 62)
+      if (nal.type == NalType::RPU)
       {
         EXPECT_TRUE(std::ranges::equal(WithoutTrailingZeros(nal.data), COMPOSITE_RPU));
       }
     }
-    EXPECT_EQ((std::vector<uint8_t>{35, 0, 0, 62}), types);
+    EXPECT_EQ(
+        (std::vector<uint8_t>{NalType::AUD, NalType::TRAIL_N, NalType::TRAIL_N, NalType::RPU}),
+        types);
 
     auto end = converter.Pop();
     ASSERT_TRUE(end);
@@ -141,9 +146,9 @@ TEST(TestShvcConverter, ResumesWithBaseLayerAfterSeek)
   CNalUnitReader output(NalCodec::HEVC, composite->data, 0);
   NalUnit nal;
   ASSERT_TRUE(output.Next(nal));
-  EXPECT_EQ(35, nal.type);
+  EXPECT_EQ(NalType::AUD, nal.type);
   ASSERT_TRUE(output.Next(nal));
-  EXPECT_EQ(0, nal.type);
-  EXPECT_EQ(1, nal.layerId);
+  EXPECT_EQ(NalType::TRAIL_N, nal.type);
+  EXPECT_EQ(LayerId::BASE, nal.layerId);
 }
 } // namespace
