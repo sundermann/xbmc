@@ -30,6 +30,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <map>
 #include <memory>
@@ -142,6 +143,22 @@ void ToStat(const smb2_stat_64& info, struct stat& st, bool directory)
   st.st_ctime = info.smb2_ctime;
 }
 
+int GetSMBChunkSize()
+{
+  const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
+
+  if (!settings)
+    return (64 * 1024);
+
+  // Only SMBv2.1 and SMBv3 support large MTU.
+  if (settings->GetInt(CSettings::SETTING_SMB_MINPROTOCOL) > 2)
+  {
+    return (settings->GetInt(CSettings::SETTING_SMB_CHUNKSIZE) * 1024);
+  }
+
+  return (64 * 1024);
+}
+
 class CLibsmb2FileOperations final : public SMBFileRecovery::ISMBFileOperations
 {
 public:
@@ -150,6 +167,7 @@ public:
 
   smb2fh* Open(CSmbContext& context, const CURL& url, int flags) override
   {
+    m_chunkSize = flags == O_RDONLY ? GetSMBChunkSize() : 0;
     std::unique_lock lock(context);
     const auto reply = context.Call(smb2_open_async, CSMB::Path(url).c_str(), flags);
     return reply.status == 0 ? static_cast<smb2fh*>(reply.data) : nullptr;
@@ -158,6 +176,7 @@ public:
   int Close(CSmbContext& context, smb2fh* file) override
   {
     std::unique_lock lock(context);
+    DiscardReadAhead(context);
     return context.Call(smb2_close_async, file).status < 0 ? -1 : 0;
   }
 
@@ -167,7 +186,27 @@ public:
     const int64_t offset = Seek(context, file, 0, SEEK_CUR);
     if (offset < 0 || !size)
       return offset < 0 ? -1 : 0;
+    if (m_readAhead.empty() && !context.WaitForReadAhead())
+      return -1;
 
+    // A single chunk is often a probe followed by a seek or close.
+    const bool wholeChunk = m_chunkSize != 0 && size >= m_chunkSize;
+    if (m_readAhead.empty() && wholeChunk && m_wholeChunkEnd == offset)
+      FillReadAhead(context, file, offset);
+
+    ssize_t bytes = m_readAhead.empty() ? ReadBatch(context, file, buffer, size, offset)
+                                        : ReadAhead(context, file, buffer, size, offset);
+    // libsmb2 can trim a request to zero when outstanding reads use all the connection's
+    // credits. Retry once with the credits returned by the replies before reporting EOF.
+    if (bytes == 0 && offset < m_fileSize && context.Get())
+      bytes = ReadBatch(context, file, buffer, size, offset);
+    m_wholeChunkEnd = wholeChunk && bytes > 0 ? offset + bytes : -1;
+    return bytes;
+  }
+
+private:
+  ssize_t ReadBatch(CSmbContext& context, smb2fh* file, void* buffer, size_t size, int64_t offset)
+  {
     // libsmb2 schedules queued requests as credits become available. Keep the
     // callbacks and their disjoint slices of the caller's buffer alive together.
     std::array<CSmbContext::Reply, 4> replies;
@@ -218,11 +257,12 @@ public:
     return bytes;
   }
 
+public:
   ssize_t Write(CSmbContext& context, smb2fh* file, const void* buffer, size_t size) override
   {
     std::unique_lock lock(context);
     const int64_t offset = Seek(context, file, 0, SEEK_CUR);
-    if (offset < 0)
+    if (offset < 0 || !context.WaitForReadAhead())
       return -1;
     const size_t maxWrite = smb2_get_max_write_size(context.Get());
     size_t written = 0;
@@ -253,6 +293,18 @@ public:
       errno = ENOTCONN;
       return -1;
     }
+    if (!m_readAhead.empty())
+    {
+      // Even positional reads update libsmb2's cursor, in completion order.
+      const auto& front = m_readAhead.front();
+      const int64_t position = front.offset + front.consumed;
+      if ((whence == SEEK_CUR && offset == 0) || (whence == SEEK_SET && offset == position))
+        return position;
+      DiscardReadAhead(context);
+      if (!context.Get())
+        return -1;
+      smb2_lseek(context.Get(), file, position, SEEK_SET, nullptr);
+    }
     if (whence == SEEK_END)
     {
       // smb2_lseek uses the size at open, which can be stale for a recording.
@@ -281,8 +333,8 @@ public:
     smb2_stat_64 info{};
     if (context.Call(smb2_stat_async, path.c_str(), &info).status < 0)
       return -1;
-    ToStat(info, *buffer, CSMB::IsDirectory(context, info, {}));
-    return 0;
+    ToStat(info, *buffer, CSMB::IsDirectory(context, info, path));
+    return context.Get() ? 0 : -1;
   }
 
   int FStat(CSmbContext& context, smb2fh* file, struct stat* buffer) override
@@ -291,8 +343,9 @@ public:
     smb2_stat_64 info{};
     if (context.Call(smb2_fstat_async, file, &info).status < 0)
       return -1;
-    ToStat(info, *buffer, CSMB::IsDirectory(context, info, path));
-    return context.Get() ? 0 : -1;
+    ToStat(info, *buffer, CSMB::IsDirectory(context, info, {}));
+    m_fileSize = buffer->st_size;
+    return 0;
   }
 
   int Truncate(CSmbContext& context, smb2fh* file, int64_t size) override
@@ -326,6 +379,10 @@ public:
 
   void Abandon(CSmbContextLease context, smb2fh* /*file*/) override
   {
+    {
+      std::unique_lock lock(*context);
+      DiscardReadAhead(*context);
+    }
     smb.Abandon(std::move(context));
   }
   std::chrono::milliseconds AnswerWait() override
@@ -335,13 +392,127 @@ public:
         settingsComponent ? settingsComponent->GetAdvancedSettings() : nullptr;
     return 2 * std::chrono::seconds(advancedSettings ? advancedSettings->m_sambaclienttimeout : 30);
   }
-};
 
-SMBFileRecovery::ISMBFileOperations& GetDefaultFileOperations()
-{
-  static CLibsmb2FileOperations operations;
-  return operations;
-}
+private:
+  struct ReadSlot
+  {
+    CSmbContext& context;
+    int64_t offset;
+    std::vector<uint8_t> buffer;
+    size_t consumed{0};
+    CSmbContext::Reply reply;
+  };
+
+  void FillReadAhead(CSmbContext& context,
+                     smb2fh* file,
+                     int64_t position,
+                     std::vector<uint8_t> buffer = {})
+  {
+#if LIBSMB2_MAJOR_VERSION < 7
+    // 6.x can send a zero-length read and miscount credits if the previous window used them all.
+    if (context.HasPendingReads())
+      return;
+#endif
+    constexpr size_t window = 512 * 1024;
+    const size_t limit =
+        smb2_get_dialect(context.Get()) == SMB2_VERSION_0202 ? 64 * 1024 : 128 * 1024;
+    const size_t chunk =
+        std::min<size_t>({m_chunkSize, limit, smb2_get_max_read_size(context.Get())});
+    if (!chunk)
+      return;
+
+    int64_t offset = m_readAhead.empty()
+                         ? position
+                         : m_readAhead.back().offset + m_readAhead.back().buffer.size();
+    while (m_readAhead.size() < window / chunk && offset < m_fileSize)
+    {
+      auto& slot = m_readAhead.emplace_back(context, offset);
+      slot.buffer.swap(buffer);
+      slot.buffer.resize(std::min<size_t>(chunk, m_fileSize - offset));
+      const auto complete = [](smb2_context* client, int status, void* data, void* opaque)
+      {
+        auto& read = *static_cast<ReadSlot*>(opaque);
+        CSmbContext::Reply::Complete(client, status, data, &read.reply);
+        read.context.FinishReadAhead();
+      };
+      context.StartReadAhead();
+      if (smb2_pread_async(context.Get(), file, slot.buffer.data(), slot.buffer.size(), offset,
+                           complete, &slot) < 0)
+      {
+        context.FinishReadAhead();
+        m_readAhead.pop_back();
+        break;
+      }
+      offset += slot.buffer.size();
+    }
+  }
+
+  ssize_t ReadAhead(CSmbContext& context, smb2fh* file, void* buffer, size_t size, int64_t offset)
+  {
+    size_t copied = 0;
+    int error = 0;
+    while (copied < size && !m_readAhead.empty())
+    {
+      auto& slot = m_readAhead.front();
+      if (!context.Wait({&slot.reply, 1}) || slot.reply.status < 0)
+      {
+        error = context.Get() ? -slot.reply.status : errno;
+        DiscardReadAhead(context);
+        break;
+      }
+
+      const size_t bytes = std::min<size_t>(slot.reply.status - slot.consumed, size - copied);
+      std::memcpy(static_cast<uint8_t*>(buffer) + copied, slot.buffer.data() + slot.consumed,
+                  bytes);
+      slot.consumed += bytes;
+      copied += bytes;
+      if (slot.consumed == static_cast<size_t>(slot.reply.status))
+      {
+        // A short reply leaves a gap before the next request.
+        if (slot.consumed < slot.buffer.size())
+        {
+          DiscardReadAhead(context);
+          break;
+        }
+        auto reusable = std::move(slot.buffer);
+        m_readAhead.pop_front();
+        FillReadAhead(context, file, offset + copied, std::move(reusable));
+      }
+    }
+
+    if (m_readAhead.empty())
+    {
+      if (context.Get())
+        smb2_lseek(context.Get(), file, offset + copied, SEEK_SET, nullptr);
+    }
+    else if (!context.Flush())
+      m_readAhead.clear();
+
+    if (!copied && error)
+    {
+      errno = error;
+      return -1;
+    }
+    return copied;
+  }
+
+  void DiscardReadAhead(CSmbContext& context)
+  {
+    // libsmb2 may write into each buffer until its callback runs or the context is destroyed.
+    for (auto& slot : m_readAhead)
+    {
+      if (!context.Get() || !context.Wait({&slot.reply, 1}))
+        break;
+    }
+    m_readAhead.clear();
+    m_wholeChunkEnd = -1;
+  }
+
+  std::deque<ReadSlot> m_readAhead;
+  size_t m_chunkSize{0};
+  int64_t m_fileSize{0};
+  int64_t m_wholeChunkEnd{-1};
+};
 
 //! Runs a function as it goes
 template<typename Function>
@@ -705,14 +876,15 @@ CURL CSMB::GetAuthenticatedUrl(const CURL& url)
 
 CSMB smb;
 
-CSMBFile::CSMBFile() : CSMBFile(GetDefaultFileOperations())
+CSMBFile::CSMBFile()
+  : m_defaultFileOperations(std::make_unique<CLibsmb2FileOperations>()),
+    m_fileOperations(*m_defaultFileOperations)
 {
 }
 
 CSMBFile::CSMBFile(SMBFileRecovery::ISMBFileOperations& fileOperations)
   : m_fileOperations(fileOperations)
 {
-  m_allowRetry = true;
 }
 
 CSMBFile::~CSMBFile()
@@ -1540,18 +1712,7 @@ int CSMBFile::IoControl(IOControl request, void* param)
 
 int CSMBFile::GetChunkSize()
 {
-  const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
-
-  if (!settings)
-    return (64 * 1024);
-
-  // Only SMBv2.1 and SMBv3 support large MTU.
-  if (settings->GetInt(CSettings::SETTING_SMB_MINPROTOCOL) > 2)
-  {
-    return (settings->GetInt(CSettings::SETTING_SMB_CHUNKSIZE) * 1024);
-  }
-
-  return (64 * 1024);
+  return GetSMBChunkSize();
 }
 
 IFile* XFILE::CreateSMBFile()

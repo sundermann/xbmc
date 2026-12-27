@@ -127,6 +127,17 @@ bool CSmbContext::Wait(std::span<Reply> replies)
   return false;
 }
 
+bool CSmbContext::Flush()
+{
+  // libsmb2 6.x queues requests until the next writable event.
+  if (!(smb2_which_events(m_context) & POLLOUT) || smb2_service(m_context, POLLOUT) >= 0)
+    return true;
+
+  Disconnect();
+  errno = ECONNRESET;
+  return false;
+}
+
 void CSmbContext::Disconnect()
 {
   // Destroying the client completes outstanding callbacks before their buffers leave scope.
@@ -155,6 +166,7 @@ bool CSmbContext::Connect(int timeout)
     return false;
   }
 
+  // Only time out while waiting. Read-ahead can sit unserviced while playback is paused.
   m_timeout = timeout;
   const int min = m_session.minProtocol;
   const int max = m_session.maxProtocol;
@@ -182,7 +194,6 @@ bool CSmbContext::Connect(int timeout)
       return false;
     }
     smb2_set_version(m_context, version);
-    smb2_set_timeout(m_context, timeout);
     smb2_set_authentication(m_context, SMB2_SEC_NTLMSSP);
     smb2_set_security_mode(m_context, SMB2_NEGOTIATE_SIGNING_ENABLED);
     smb2_set_user(m_context, user.c_str());

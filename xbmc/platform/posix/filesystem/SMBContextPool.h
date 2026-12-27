@@ -55,6 +55,15 @@ public:
   smb2_context* Get() const { return m_context; }
   bool Connect(int timeout);
   bool Wait(std::span<Reply> replies);
+  bool Flush();
+  bool HasPendingReads() const { return m_pendingReads != 0; }
+  bool WaitForReadAhead() { return !HasPendingReads() || Wait({&m_readsDone, 1}); }
+  void StartReadAhead()
+  {
+    ++m_pendingReads;
+    m_readsDone.done = false;
+  }
+  void FinishReadAhead() { m_readsDone.done = --m_pendingReads == 0; }
 
   template<typename Function, typename... Args>
   Reply Call(Function function, Args... args)
@@ -87,6 +96,8 @@ private:
   CSmbContextPool* m_pool{nullptr};
   smb2_context* m_context{nullptr};
   int m_timeout{0};
+  size_t m_pendingReads{0};
+  Reply m_readsDone{true};
 
   // guarded by the pool's lock
   unsigned int m_users = 0;

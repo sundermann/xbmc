@@ -151,7 +151,7 @@ protected:
   bool IsValidFile(const std::string& strFileName);
   int64_t m_fileSize;
   smb2fh* m_file{nullptr};
-  bool m_allowRetry;
+  bool m_allowRetry{true};
 
 private:
   bool CanAttemptRecoveryLocked();
@@ -177,6 +177,7 @@ private:
   //! The wait before the next attempt to reopen
   std::chrono::milliseconds RecoveryBackoffLocked() const;
 
+  std::unique_ptr<SMBFileRecovery::ISMBFileOperations> m_defaultFileOperations;
   SMBFileRecovery::ISMBFileOperations& m_fileOperations;
   //! Guards the file's state. Taken before a context's lock, never after it.
   CCriticalSection m_lock;

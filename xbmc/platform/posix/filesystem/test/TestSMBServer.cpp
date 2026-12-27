@@ -257,6 +257,7 @@ TEST_F(TestSMBServer, PipelinedReadsAdvanceByTheContiguousBytesThroughEof)
   for (size_t i = 0; i < FILE_SIZE - offset; ++i)
     ASSERT_EQ(ByteOf(1, offset + i), data[i]) << i;
   EXPECT_EQ(0, file.Read(data.data(), data.size()));
+  EXPECT_TRUE(ReadsBack(FilePath(1), 1, file.GetChunkSize()));
 }
 
 TEST_F(TestSMBServer, LargeWriteAndRenamePreserveFileContents)
@@ -607,6 +608,7 @@ public:
   uint16_t Port() const { return m_port; }
   //! The connections made to the relay so far
   int Connections() const { return m_connections; }
+  size_t BytesForwarded() const { return m_bytesForwarded; }
   //! The connections made so far pass nothing on from now on
   void FallSilent() { m_silentBelow = m_connections.load(); }
   void Disconnect() { shutdown(m_client, SHUT_RDWR); }
@@ -650,6 +652,7 @@ private:
       if (connection < m_silentBelow)
         continue;
       std::this_thread::sleep_for(m_delay.load());
+      m_bytesForwarded += received;
       for (ssize_t sent = 0; sent < received;)
       {
         const ssize_t result = send(to, buffer.data() + sent, received - sent, MSG_NOSIGNAL);
@@ -668,6 +671,7 @@ private:
   std::atomic<bool> m_stop{false};
   std::atomic<int> m_connections{0};
   std::atomic<int> m_client{-1};
+  std::atomic<size_t> m_bytesForwarded{0};
   std::atomic<int> m_silentBelow{0};
   std::atomic<std::chrono::milliseconds> m_delay{std::chrono::milliseconds{0}};
   std::vector<int> m_sockets;
@@ -792,6 +796,127 @@ TEST_F(TestSMBServer, ListingContinuesWhileTheServerIsReplying)
   EXPECT_EQ(static_cast<int>(FILES), items.Size());
 }
 
+TEST_F(TestSMBServer, PausingDoesNotExpireReadAhead)
+{
+  const CTimeoutForTest timeout{1};
+  CSMBFile file;
+  const CURL url{FilePath(0)};
+  const size_t chunk = file.GetChunkSize();
+  ASSERT_TRUE(file.OpenForWrite(url));
+  ASSERT_EQ(0, file.Truncate(8 * chunk));
+  file.Close();
+  ASSERT_TRUE(file.Open(url));
+  bool retry = false;
+  ASSERT_EQ(0, file.IoControl(IOControl::SET_RETRY, &retry));
+  std::vector<uint8_t> buffer(chunk);
+  ASSERT_EQ(chunk, file.Read(buffer.data(), chunk));
+  ASSERT_EQ(chunk, file.Read(buffer.data(), chunk));
+  std::this_thread::sleep_for(std::chrono::seconds{2});
+  size_t remaining = 4 * chunk;
+  while (remaining)
+  {
+    const auto read = file.Read(buffer.data(), std::min(chunk, remaining));
+    ASSERT_GT(read, 0);
+    remaining -= read;
+  }
+  EXPECT_EQ(6 * chunk, file.GetPosition());
+}
+
+TEST_F(TestSMBServer, ReadAheadDoesNotBlockWritesOnTheSameSession)
+{
+  CSMBFile reader;
+  CSMBFile writer;
+  const CURL source{FilePath(0)};
+  const CURL destination{FilePath(1)};
+  const size_t chunk = reader.GetChunkSize();
+  ASSERT_TRUE(writer.OpenForWrite(source));
+  ASSERT_EQ(0, writer.Truncate(8 * chunk));
+  writer.Close();
+
+  smb.Deinit();
+  auto& limit = CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_smbMaxConnections;
+  const auto saved = limit;
+  limit = 1;
+  const bool opened = reader.Open(source) && writer.OpenForWrite(destination, true);
+  limit = saved;
+  ASSERT_TRUE(opened);
+  ASSERT_EQ(1u, smb.GetContexts(source));
+
+  std::vector<uint8_t> buffer(chunk);
+  ASSERT_EQ(chunk, reader.Read(buffer.data(), chunk));
+  ASSERT_EQ(chunk, reader.Read(buffer.data(), chunk));
+  ASSERT_EQ(chunk, writer.Write(buffer.data(), chunk));
+  // A subsequent large write must still respect the server's credit limit.
+  const std::vector<uint8_t> more(1024 * 1024, 0x5a);
+  ASSERT_EQ(more.size(), writer.Write(more.data(), more.size()));
+  writer.Close();
+  ASSERT_TRUE(writer.Open(destination));
+  ASSERT_EQ(chunk + more.size(), writer.GetLength());
+  std::vector<uint8_t> copy(chunk);
+  ASSERT_EQ(chunk, writer.Read(copy.data(), chunk));
+  EXPECT_EQ(buffer, copy);
+}
+
+TEST_F(TestSMBServer, SequentialReadsKeepAWindowInFlightUntilSeek)
+{
+  CSMBFile file;
+  const size_t chunk = file.GetChunkSize();
+  constexpr size_t window = 512 * 1024;
+  std::vector<uint8_t> data(5 * chunk + window + 17);
+  for (size_t i = 0; i < data.size(); ++i)
+    data[i] = ByteOf(0, i);
+  ASSERT_TRUE(file.OpenForWrite(CURL{FilePath(0)}, true));
+  ASSERT_EQ(data.size(), file.Write(data.data(), data.size()));
+  file.Close();
+
+  CRelay relay{CURL{Root()}};
+  ASSERT_NE(0, relay.Port());
+  CURL url{FilePath(0)};
+  url.SetHostName("127.0.0.1");
+  url.SetPort(relay.Port());
+  ASSERT_TRUE(file.Open(url));
+  std::vector<uint8_t> buffer(chunk);
+  const size_t start = relay.BytesForwarded();
+  ASSERT_EQ(chunk, file.Read(buffer.data(), chunk));
+  ASSERT_EQ(0, file.Seek(0));
+  const size_t probeBytes = relay.BytesForwarded() - start;
+  EXPECT_LT(probeBytes, chunk + 16 * 1024);
+
+  bool retry = false;
+  ASSERT_EQ(0, file.IoControl(IOControl::SET_RETRY, &retry));
+  const size_t streamStart = relay.BytesForwarded();
+  for (size_t i = 0; i < 2; ++i)
+  {
+    ASSERT_EQ(chunk, file.Read(buffer.data(), chunk));
+    ASSERT_TRUE(std::equal(buffer.begin(), buffer.end(), data.begin() + i * chunk));
+  }
+  ASSERT_EQ(0, file.Seek(0));
+
+  // Seeking drains the extra requests. Server credits can limit how much data they return.
+  EXPECT_GT(relay.BytesForwarded() - streamStart, 2 * probeBytes);
+  EXPECT_LT(relay.BytesForwarded() - streamStart, 2 * chunk + window + 16 * 1024);
+
+  size_t offset = 0;
+  while (offset < 3 * chunk)
+  {
+    const auto read = file.Read(buffer.data(), std::min(chunk, 3 * chunk - offset));
+    ASSERT_GT(read, 0);
+    ASSERT_TRUE(std::equal(buffer.begin(), buffer.begin() + read, data.begin() + offset));
+    offset += read;
+  }
+  struct __stat64 info{};
+  ASSERT_EQ(0, file.Stat(&info));
+  EXPECT_EQ(offset, file.GetPosition());
+  EXPECT_EQ(offset, file.Seek(0, SEEK_CUR));
+  ASSERT_EQ(17, file.Read(buffer.data(), 17));
+  ASSERT_TRUE(std::equal(buffer.begin(), buffer.begin() + 17, data.begin() + offset));
+  ASSERT_EQ(offset - 1, file.Seek(-18, SEEK_CUR));
+  ASSERT_EQ(chunk, file.Read(buffer.data(), chunk));
+  EXPECT_TRUE(std::equal(buffer.begin(), buffer.end(), data.begin() + offset - 1));
+  ASSERT_EQ(chunk, file.Read(buffer.data(), chunk));
+  file.Close();
+}
+
 // Reopening after wake should cost only one client timeout.
 TEST_F(TestSMBServer, AFileWhoseReadGetsNoAnswerReadsOnWithoutWaitingForItsClose)
 {
@@ -806,7 +931,7 @@ TEST_F(TestSMBServer, AFileWhoseReadGetsNoAnswerReadsOnWithoutWaitingForItsClose
 
   CSMBFile file;
   ASSERT_TRUE(file.Open(CURL{URIUtils::AddFileToFolder(relayed.Get(), "file0.bin")}));
-  std::array<uint8_t, 1000> buffer{};
+  std::vector<uint8_t> buffer(std::min<size_t>(file.GetChunkSize(), FILE_SIZE / 2));
   ASSERT_EQ(static_cast<ssize_t>(buffer.size()), file.Read(buffer.data(), buffer.size()));
 
   relay.FallSilent();
